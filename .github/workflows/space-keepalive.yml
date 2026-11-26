@@ -92,10 +92,14 @@ jobs:
 
           # Wait (up to 20 min) for the container to come up: a cold build plus
           # model download can take a while.
+          # After a deploy, RUNNING_BUILDING means the OLD container is still serving
+          # while the new image builds; wait for plain RUNNING so the new one gets warmed.
+          after_deploy = os.environ.get("GITHUB_EVENT_NAME") == "workflow_run"
+          ready_stages = ("RUNNING",) if after_deploy else ("RUNNING", "RUNNING_BUILDING")
           deadline = time.time() + 20 * 60
           while True:
               rt = api.get_space_runtime(repo_id)
-              if rt.stage in ("RUNNING", "RUNNING_BUILDING"):
+              if rt.stage in ready_stages:
                   break
               if rt.stage in ("RUNTIME_ERROR", "BUILD_ERROR", "CONFIG_ERROR"):
                   print(f"::error::Space entered {rt.stage}. Check the logs on Hugging Face.")
