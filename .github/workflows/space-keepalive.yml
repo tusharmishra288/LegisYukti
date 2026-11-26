@@ -1,0 +1,188 @@
+name: Space Keep-Alive
+
+# Free "CPU basic" Spaces sleep after ~48h without visitors. Plain HTTP pings
+# (UptimeRobot, curl, the in-app self-ping in src/keep_alive.py) don't reliably
+# count as visits for a Streamlit app: a GET only returns the static HTML shell,
+# and app.py never runs until a browser opens a websocket session.
+#
+# This workflow behaves like a real visitor instead:
+#   1. Asks the HF API for the Space's state; if it is SLEEPING/STOPPED, restarts it.
+#   2. Opens the app in a headless browser and waits for the chat input to render,
+#      which only happens after app.py has fully run (models loaded, Postgres
+#      connected). That opens a genuine Streamlit session and doubles as a health check.
+#
+# Hugging Face doesn't document what counts as activity, so this is a best-effort
+# workaround, not a guarantee. Paid hardware is the only way to be sure the Space never sleeps.
+
+on:
+  schedule:
+    # Every 2 hours, off the top of the hour (GitHub delays/drops many ':00' schedules).
+    - cron: '47 */2 * * *'
+  workflow_run:
+    # Warm the Space up after every deploy, so the first visitor doesn't hit a cold start.
+    workflows: ["LegisYukti - Hugging Face Sync"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  actions: write   # last step re-enables this workflow (resets GitHub's 60-day timer)
+  contents: read
+
+concurrency:
+  group: space-keepalive
+  cancel-in-progress: false
+
+jobs:
+  visit:
+    name: Wake and visit the Space
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_USERNAME: ${{ secrets.HF_USERNAME }}
+      SPACE_NAME: ${{ secrets.SPACE_NAME }}
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install --quiet huggingface_hub playwright
+
+      - name: Check Space state and wake it if needed
+        id: space
+        run: |
+          python - <<'PY'
+          import os, sys, time
+          from huggingface_hub import HfApi
+
+          for name in ("HF_TOKEN", "HF_USERNAME", "SPACE_NAME"):
+              if not os.environ.get(name):
+                  print(f"::error::Repository secret {name} is not set.")
+                  sys.exit(1)
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo_id = f'{os.environ["HF_USERNAME"]}/{os.environ["SPACE_NAME"]}'
+
+          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+              # A fresh push takes a moment to flip the Space into BUILDING.
+              print("Triggered by a deploy; giving Hugging Face 90s to start the build...")
+              time.sleep(90)
+
+          rt = api.get_space_runtime(repo_id)
+          print(f"Space {repo_id}: stage={rt.stage} hardware={rt.hardware}")
+
+          if rt.stage == "PAUSED":
+              print("::notice::Space is PAUSED (manually). Leaving it alone.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("skip=true\n")
+              sys.exit(0)
+
+          if rt.stage in ("SLEEPING", "STOPPED"):
+              print(f"::warning::Space was {rt.stage}; restarting it.")
+              api.restart_space(repo_id)
+              time.sleep(15)
+
+          if rt.stage in ("BUILD_ERROR", "CONFIG_ERROR", "NO_APP_FILE"):
+              print(f"::error::Space is in {rt.stage}. Check the build logs on Hugging Face.")
+              sys.exit(1)
+
+          # Wait (up to 20 min) for the container to come up: a cold build plus
+          # model download can take a while.
+          deadline = time.time() + 20 * 60
+          while True:
+              rt = api.get_space_runtime(repo_id)
+              if rt.stage in ("RUNNING", "RUNNING_BUILDING"):
+                  break
+              if rt.stage in ("RUNTIME_ERROR", "BUILD_ERROR", "CONFIG_ERROR"):
+                  print(f"::error::Space entered {rt.stage}. Check the logs on Hugging Face.")
+                  sys.exit(1)
+              if time.time() > deadline:
+                  print(f"::error::Space still {rt.stage} after 20 minutes.")
+                  sys.exit(1)
+              print(f"  ...stage={rt.stage}, waiting")
+              time.sleep(20)
+          print(f"Space is {rt.stage}.")
+
+          # Direct app URL (*.hf.space), not the huggingface.co/spaces wrapper page,
+          # which only embeds the app in an iframe.
+          # The API can list several domains (e.g. an old one kept after a rename),
+          # so prefer the one matching the current repo name.
+          canonical = f"{repo_id.replace('/', '-').replace('_', '-').replace('.', '-').lower()}.hf.space"
+          ready = [d["domain"] for d in ((rt.raw or {}).get("domains") or []) if d.get("stage") == "READY"]
+          domain = canonical if (canonical in ready or not ready) else ready[0]
+          url = f"https://{domain}"
+          print(f"App URL: {url}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"url={url}\nskip=false\n")
+          PY
+
+      - name: Visit the app in a real browser
+        if: steps.space.outputs.skip != 'true'
+        env:
+          SPACE_URL: ${{ steps.space.outputs.url }}
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+          url = os.environ["SPACE_URL"]
+
+          with sync_playwright() as p:
+              try:
+                  # GitHub's Ubuntu runners ship Google Chrome; using it skips a browser download.
+                  browser = p.chromium.launch(channel="chrome")
+              except Exception:
+                  subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
+                  browser = p.chromium.launch()
+
+              page = browser.new_page(viewport={"width": 1366, "height": 900})
+              ok = False
+              try:
+                  print(f"Opening {url}")
+                  page.goto(url, wait_until="domcontentloaded", timeout=120_000)
+
+                  # The chat input renders only after init_system_core() finishes,
+                  # so seeing it means the whole app is up, not just the web server.
+                  # Allow up to 10 min for a cold start (torch + models + Postgres).
+                  page.wait_for_selector('[data-testid="stChatInput"]', timeout=600_000)
+
+                  if page.locator('[data-testid="stException"]').count():
+                      print("::error::The app rendered a Python exception.")
+                  else:
+                      print("✅ App rendered the chat input — session is live.")
+                      ok = True
+
+                  # Hold the session open briefly so it registers as a real visit.
+                  page.wait_for_timeout(30_000)
+              except PWTimeout:
+                  print("::error::Timed out waiting for the app to render.")
+              finally:
+                  page.screenshot(path="space.png", full_page=True)
+                  browser.close()
+
+          sys.exit(0 if ok else 1)
+          PY
+
+      - name: Upload screenshot
+        if: always() && steps.space.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: space-screenshot
+          path: space.png
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Keep this schedule from being auto-disabled
+        # Same trick as qdrant-keepalive.yml: re-enabling via the API resets
+        # GitHub's 60-day inactivity timer for scheduled workflows.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/space-keepalive.yml/enable" \
+            && echo "Schedule re-armed; 60-day inactivity timer reset." \
+            || echo "::warning::Could not re-enable workflow via API."
