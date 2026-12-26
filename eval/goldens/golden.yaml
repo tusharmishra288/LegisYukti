@@ -14,7 +14,8 @@
 #   1. drop the PDF in docs/ and re-ingest
 #   2. update/add the statutes entry (new pdf_sha256, aliases)
 #   3. python -m eval.core.validate_goldens   -> fix flagged cases, add >= min_cases for a new statute
-# Every quote was checked against the indexed text on 2026-11-27; owner review status: reviewed.
+# Cases were drafted with an AI assistant and reviewed by a human; every quote was checked against the
+# indexed text on 2026-11-27 and is re-checked against the PDFs by validate_goldens.
 
 statutes:
 - law_name: BHARATIYA NAGARIK SURAKSHA SANHITA BNSS 2023

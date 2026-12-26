@@ -7,7 +7,8 @@
 #   pass: false otherwise
 #   pass: null  if you can't tell from the statute text (excluded from agreement stats)
 # Strict: one misdescribed provision fails the answer (a user acts on it); missing points alone do not.
-# These 40 were labelled by Claude, not a lawyer: spot-check ~10 before trusting kappa.
+# These 40 were drafted with an AI assistant (open-book, with written reasons) and reviewed by a
+# human (not a lawyer). The judge model is from a different family from the one that drafted them.
 # complete: true if EVERY statute-sourced key point in golden.yaml is stated (paraphrase is fine;
 #   a wrong section number is a correctness issue, not a coverage one). Used to calibrate Completeness.
 labels:
@@ -88,7 +89,7 @@ labels:
   notes: SMA s.28 (mutual consent, 1-yr separation) and s.29 (1-yr bar) correctly described. Omits the 6-18 month
     second motion (completeness only).
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: tpa-lis-pendens
@@ -199,7 +200,7 @@ labels:
   notes: 'Wrong provisions: CPC s.2A is not attachment; TPA s.54 defines ''sale'' - lis pendens is TPA s.52; CPC
     s.8 / s.151 misdescribed (s.151 is inherent powers, not contempt).'
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: The no-transfer-pending-suit rule is stated (attributed to s.54 - correctness, not coverage).
 - case: bnss-zero-fir
@@ -299,7 +300,7 @@ labels:
   pass: true
   notes: BNSS s.173(1) (any police station, oral/electronic) and s.173(4) (send to SP) correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bns-theft-punishment
@@ -365,7 +366,7 @@ labels:
   pass: true
   notes: BNS s.303(2) punishment, repeat-offence and community-service proviso all correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: followup-alimony
@@ -414,7 +415,7 @@ labels:
   notes: Correctly names HMA s.24 (maintenance pendente lite); hedges that it isn't in context, but nothing stated
     is wrong.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: pocso-special-court
@@ -545,7 +546,7 @@ labels:
   notes: Mostly right on POCSO ss.28, 33-37, but says police 'invoke s.33(1) to take cognizance' (cognizance is
     the Special Court's) and routes a current appeal through CrPC 1973 instead of BNSS.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: tpa-rent-agreement-registration
@@ -605,7 +606,7 @@ labels:
   pass: true
   notes: TPA s.107 correct. Last line says 'exceeding three years' (typo for one year) - not contradicting the statute.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: Lease over one year must be registered - stated via TPA s.107; Registration Act not named (same
     substance).
@@ -662,7 +663,7 @@ labels:
   notes: ISA s.59 quoted correctly; s.22 (settlement in contemplation of marriage) and s.236 (no administration
     to a minor) correctly described.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: will-execution
@@ -709,7 +710,7 @@ labels:
   pass: true
   notes: ISA ss.59, 61, 66 correctly described. Misses s.63 attestation (completeness), but says so.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Misses ISA s.63 (signed by testator, attested by two or more witnesses); says the snippets don't
     cover it.
@@ -774,7 +775,7 @@ labels:
     are s.7); says EACH party must reside 30 days (at least one); ''age below 21 for females'' (18); name change
     under CPC O.II R.11 is wrong.'
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: Notice + 30-day residence, 30-day objections and 'conditions' all stated (section numbers wrong
     - a correctness issue, not coverage).
@@ -866,7 +867,7 @@ labels:
   notes: First appeal is CPC s.96, not s.109 (appeals to the Supreme Court); s.2 does not list grounds of appeal;
     limitation is not CPC s.5.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: Right of first appeal from the decree stated (under the wrong section - correctness, not coverage).
 - case: followup-anticipatory-court
@@ -983,7 +984,7 @@ labels:
   notes: BNSS s.481 called anticipatory bail (that is s.482); s.482 called post-arrest bail (that is s.480/483);
     s.531 is repeal and savings, not magistrate classes.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: hma-child-custody
@@ -1049,7 +1050,7 @@ labels:
   pass: false
   notes: HMA s.26 correct, but claims s.25 (permanent alimony to a spouse) covers maintenance and custody of children.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: Interim custody orders covered (s.26); education not mentioned, core point stated.
 - case: isa-will-revoked-by-marriage
@@ -1099,7 +1100,7 @@ labels:
   pass: true
   notes: ISA s.69 (revocation by marriage, power-of-appointment exception) correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bnss-anticipatory-bail
@@ -1163,7 +1164,7 @@ labels:
   pass: false
   notes: Says anticipatory bail is BNSS s.481; it is s.482 (s.481 is bail to appear before the appellate court).
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: pocso-child-identity
@@ -1293,7 +1294,7 @@ labels:
   notes: Victim identity is BNS s.72, not s.71 (repeat rape offenders); BNSS s.531 is repeal and savings; the media
     bar is POCSO s.23, not s.33.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: The bar on disclosing the child's identity is stated (wrong sections - correctness, not coverage).
 - case: wages-gender-pay
@@ -1438,7 +1439,7 @@ labels:
   notes: 'Invented provisions: ''Article 15(1)(ii)'', Code on Wages s.2(c) ''equal remuneration'' (s.2 is definitions;
     gender discrimination is s.3), ss.20/25 misdescribed; ''BNS s.120B / s.420'' are IPC numbers.'
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: cpc-res-judicata
@@ -1526,7 +1527,7 @@ labels:
   pass: true
   notes: CPC s.11 res judicata correctly stated and applied.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bns-snatching
@@ -1665,7 +1666,7 @@ labels:
   pass: true
   notes: BNS s.304(2) snatching (up to 3 years + fine), s.303 theft, s.309 robbery and BNSS s.173 all correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Says it is 'snatching', not ordinary theft, but never says what makes it snatching (sudden/quick/forcible
     seizure, s.304(1)). Borderline.
@@ -1706,7 +1707,7 @@ labels:
   pass: true
   notes: Article 21 quoted correctly.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: tpa-eviction-notice
@@ -1835,7 +1836,7 @@ labels:
   notes: TPA s.113 is waiver of notice to quit, not the notice requirement; CPC s.128 / ss.86-90 misdescribed; says
     the IPC 'remains in force' for a post-2024 assault (BNS applies).
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Misses TPA s.106 (15 days' notice for a month-to-month tenancy, from receipt) and s.111 (how a
     lease ends).
@@ -1900,7 +1901,7 @@ labels:
   notes: Art. 20(3) correct, but sends a habeas corpus/injunction to the Sessions Court (writs lie in the High Court/Supreme
     Court) and attributes a 'voluntary statement' requirement to BNSS s.180.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Art. 20(3) covered; misses BSA s.23(1) (a confession to a police officer can't be proved against
     the accused) - only a general 'coerced statements inadmissible'.
@@ -1950,7 +1951,7 @@ labels:
   pass: false
   notes: Art. 32 correct, but says service is governed by CPC Order 1 Rule 1 (that rule is about joinder of plaintiffs).
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: ndps-addict-treatment
@@ -2022,7 +2023,7 @@ labels:
   pass: true
   notes: NDPS s.64A quoted and applied correctly (small quantity, s.27, recognised centre).
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bns-mob-lynching
@@ -2196,7 +2197,7 @@ labels:
   notes: BNS s.103(2) and s.117(4) correct, but the appeal is put under 'CrPC 197' (sanction to prosecute public
     servants; and CrPC for a post-2024 case).
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: wages-withheld
@@ -2301,7 +2302,7 @@ labels:
   notes: 'Code on Wages misdescribed: ''s.4(p)'' burden of proof is invented; s.44(2) is about dues on an employee''s
     death, not nomination; s.45(3)/(7) recovery-certificate and appeal claims wrong. Only s.54 penalties are right.'
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Misses Code on Wages s.17 (time limits for paying wages) and the three-year window to file a claim
     (s.45(6)).
@@ -2426,7 +2427,7 @@ labels:
   notes: HMA s.13B and s.14 described correctly, but says the minimum is 12-18 months; s.13B's six-month wait runs
     from the petition, so the minimum is about 6 months.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: ni-compounding
@@ -2506,7 +2507,7 @@ labels:
   pass: true
   notes: NI Act s.138 and s.147 (compoundable) correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: wages-final-settlement
@@ -2605,7 +2606,7 @@ labels:
   notes: s.17(1)/(2) correct, but s.43 'proprietor personally liable / land revenue', s.45(3) recovery certificate
     misdescribed; applies the July-2024 criminal-law date rule to a civil wage claim.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bns-ipc-420-renumbered
@@ -2670,7 +2671,7 @@ labels:
   pass: true
   notes: BNS s.318 / s.318(4) (up to 7 years + fine) and BNSS s.202 jurisdiction correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: BNS s.318 instead of IPC 420 covered; misses basic cheating = up to three years or fine or both
     (s.318(2)) - gives only s.318(4).
@@ -2759,7 +2760,7 @@ labels:
   pass: true
   notes: HMA s.9 and SMA s.22 (restitution of conjugal rights) correct; BNSS maintenance mention is accurate.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: temporal-theft-2023
@@ -2927,7 +2928,7 @@ labels:
     Act s.138 is co-sureties, CrPC s.166 is not a complaint against police; bail 'before the Sessions Court' for
     theft is wrong.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: tpa-part-performance
@@ -2994,7 +2995,7 @@ labels:
   notes: Seller's duty to execute the conveyance is TPA s.55(1)(d), not 's.17(d)' (s.17 is accumulation); misses
     s.53A part performance.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Misses TPA s.53A part performance and s.54 (sale only by registered instrument).
 - case: bnss-default-bail
@@ -3152,7 +3153,7 @@ labels:
   pass: true
   notes: BNSS s.187(3) (90/60 days) and s.193(2) (two months for listed BNS/POCSO offences) correct.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: bnss-arrest-rights
@@ -3264,7 +3265,7 @@ labels:
   notes: Grounds of arrest are BNSS s.47(1), not s.40 (arrest by private person); says s.47(2) gives bail for NON-bailable
     offences (it is for bailable ones).
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Grounds of arrest covered; misses that for a BAILABLE offence he must be told he's entitled to
     bail (states it backwards), the 24-hour limit (s.58) and Art. 22(1).
@@ -3354,7 +3355,7 @@ labels:
   pass: true
   notes: BNSS s.173(4) (send to SP by post) correctly stated.
   run: gemini-gemma
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: s.173(4) (send to SP) covered; misses the Magistrate route under s.175(3).
 - case: reg-time-limit
@@ -3439,7 +3440,7 @@ labels:
   notes: 'Registration Act: the time limit is s.23 (4 months; s.25 up to 4 more with fine), not ''30 days''; s.72/s.73
     misdescribed; ''CPC Order 39 for mandamus'' is wrong.'
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: false
   complete_notes: Misses Registration Act s.23 (four months) and s.25 (up to four more months with a fine); says
     the limit isn't in the excerpts.
@@ -3495,7 +3496,7 @@ labels:
   notes: NI s.139 presumption and s.140 right, but presentation/notice periods wrong, says to file an FIR (s.142
     needs a complaint to a magistrate) and limitation 'one year' (one month).
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: ndps-search-rights
@@ -3744,7 +3745,7 @@ labels:
   notes: NDPS s.42 is entry into buildings/places, not search of persons; claims arrest is allowed only after the
     search finds drugs; habeas corpus in a magistrate's court under CPC O.39 is wrong.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.
 - case: hma-divorce-grounds
@@ -3864,6 +3865,6 @@ labels:
   notes: HMA s.13(1) grounds misstated ('renounced Hinduism' - it is renounced the world; conversion and leprosy
     wrong); s.23(2) reconciliation exceptions reversed.
   run: gpt-oss
-  labelled_by: claude (open-book, 30 Nov 2026) - spot-check
+  labelled_by: AI-drafted (open-book, 30 Nov 2026), human-reviewed
   complete: true
   complete_notes: All key points covered.

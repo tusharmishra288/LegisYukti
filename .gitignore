@@ -37,8 +37,6 @@ eval/results/
 LegisYukti_Interview_Prep.md
 EVAL_README.md
 
-# Files saved from Claude chats (attachments) - never commit
-Claude outputs/
 
 # env backups / variants (never commit keys); .env.example stays tracked
 .env.*

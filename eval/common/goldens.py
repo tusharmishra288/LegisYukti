@@ -12,6 +12,7 @@ editing golden.yaml (and re-ingesting the PDF), and every check picks it up.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from functools import lru_cache
 
@@ -72,8 +73,13 @@ def is_legal(case: dict) -> bool:
 
 
 def file_hash(name: str) -> str:
+    """Hash of the file's DATA (parsed YAML), so editing a comment doesn't make two runs look
+    like they used different test sets; any change to a case or label still changes it."""
     p = GOLDENS / name
-    return hashlib.sha256(p.read_bytes()).hexdigest()[:12] if p.exists() else "missing"
+    if not p.exists():
+        return "missing"
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------- aliases ---

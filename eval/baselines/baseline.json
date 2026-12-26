@@ -57,7 +57,8 @@
       }
     ],
     "git_sha": "e3b6c13",
-    "golden": "800919da459c",
+    "golden": "f3c4a162419b",
+    "hash_note": "26 Dec 2026: golden/safety hashes recomputed on parsed data (comments ignored); no case or label changed (was golden 800919da459c, safety b09e58fbe7db)",
     "hyde_slots": 3,
     "judge_cache": true,
     "label": "repair-v2",
@@ -68,7 +69,7 @@
     "prompt_hash": "d3266f1b921b",
     "reference_chars": 1500,
     "repair_mode": "on",
-    "safety": "b09e58fbe7db",
+    "safety": "e497983f74f4",
     "sections": [
       "retrieval",
       "generation",

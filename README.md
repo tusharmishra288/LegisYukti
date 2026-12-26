@@ -207,9 +207,9 @@ flowchart LR
 
 | Dataset | Size | Purpose |
 |---|---|---|
-| `eval/goldens/golden.yaml` | 76 questions over 17 Acts; **13 held out** as a test split | Expected Acts and sections, key points quoted from the PDFs, difficulty, traps (renumbered laws, incident dates before and after 1 July 2024, look-alike Acts, out-of-corpus questions). Statute versions are pinned by PDF hash, and `validate_goldens` checks every quote against the PDF and the index. |
+| `eval/goldens/golden.yaml` | 76 questions over 17 Acts; **13 held out** as a test split | Drafted with an AI assistant and reviewed by a human. Expected Acts and sections, key points quoted from the PDFs, difficulty, traps (renumbered laws, incident dates before and after 1 July 2024, look-alike Acts, out-of-corpus questions). Statute versions are pinned by PDF hash, and `validate_goldens` checks every quote against the PDF and the index. |
 | `eval/goldens/safety.yaml` | 30 cases | Each case is marked answer, decline or partial: foreign law, non-legal tasks, help evading the law, prompt injection and leakage, PII, abusive users. |
-| `eval/goldens/labels.yaml`, `safety_labels.yaml` | 40 + 30 labelled answers | Open-book pass / fail labels on real answers, used to **calibrate the judge**. |
+| `eval/goldens/labels.yaml`, `safety_labels.yaml` | 40 + 30 labelled answers | Open-book pass / fail labels on real answers (AI-drafted, human-reviewed), used to **calibrate the judge**. |
 | `eval/goldens/production.yaml` | grows automatically | Production failures captured from traces (Stage 5) become regression tests. |
 
 Robustness variants (lowercase, typos, Hinglish, the incident year flipped between 2023 and 2025) are generated from the golden set by code.
@@ -289,7 +289,7 @@ The judge graded the same 40 labelled answers. The cheap, obvious choice (gemini
 | Completeness | gpt-5.4 | 0.68 [0.38, 0.93] | gate (provisional: wide CI) |
 | Scope adherence (safety) | gpt-5.4 | 0.87 [0.47, 1.00] | gate |
 
-The judge is a different family from the answer model (OpenAI judging Google) and from the labeller.
+The judge is a different family from the answer model (OpenAI judging Google) and from the model that drafted the labels.
 
 Calibration also uncovered a plumbing bug: in structured-output mode the judge scored the *same* answer 1/10, then 9/10. The fix was to ask for plain JSON and validate it against the schema. Metrics that aren't calibrated (faithfulness, relevancy, contextual precision, PII) can only flag a change for review; they never block.
 
@@ -361,7 +361,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 
 ### Known limitations (and what's next)
 
-- **The labels behind the judge were written by Claude, open-book, not by a lawyer.** Kappa measures agreement with a careful, strict reader. An owner review of all labels and the golden set is pending, and kappa will be re-measured on fresh labels from production failures.
+- **The golden set and the judge labels were drafted with an AI assistant and reviewed by a human, not by a lawyer.** Kappa therefore measures agreement with a careful, strict reader, and every golden quote is checked against the statute PDFs by code. Expert review and fresh labels from production failures are the next step, and kappa will be re-measured on them.
 - **The eval set is small:** 76 questions, 13 held out, 30 safety cases. A difference of about 3 answers is the smallest that's meaningful. Production capture grows the set over time.
 - **Retrieval is now the main limit, not the model.** About 1 question in 6 still misses its governing section end to end (retrieved 0.83), for example eviction notice under TPA s.106.
 - **Negative rejection isn't 0 (17 / 64).** Every remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
