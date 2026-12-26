@@ -31,7 +31,7 @@ jobs:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       QDRANT_URL: ${{ secrets.QDRANT_URL }}
       QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
-      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library' }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library_v3' }}
       MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
       DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
       JOB: ${{ github.event.schedule == '41 20 * * *' && 'capture' || github.event.schedule == '53 3 * * 1' && 'slo' || inputs.job || 'score' }}

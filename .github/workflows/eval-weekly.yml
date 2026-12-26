@@ -21,7 +21,7 @@ jobs:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       QDRANT_URL: ${{ secrets.QDRANT_URL }}
       QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
-      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library' }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library_v3' }}
       MODEL_BIG: ${{ vars.MODEL_BIG }}
       MODEL_SMALL: ${{ vars.MODEL_SMALL }}
       MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
