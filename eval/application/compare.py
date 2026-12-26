@@ -17,10 +17,17 @@ from eval.common.paths import BASELINES
 from eval.application.registry import rule_for
 
 EXIT = {"PASS": 0, "FAIL": 1, "REVIEW": 2}
+# Wall-clock metrics depend on the machine and its network path, not only on the code. A
+# GitHub runner vs the Mac the baseline was pinned on differ by more than any tolerance, so
+# across hosts these are reported but don't count (latency on the real path is watched by the
+# post-deploy canary and the production p95 SLO).
+TIMING = ("ops.latency_p50_s", "ops.latency_p95_s", "ops.concurrency_p95_s")
 
 
-def classify(mid, b, c):
+def classify(mid, b, c, cross_host=False):
     rule = rule_for(mid)
+    if cross_host and mid in TIMING:
+        rule = {**rule, "kind": "info"}
     if b is None or c is None:
         return rule, None, "new" if b is None else "dropped"
     delta = c - b
@@ -51,6 +58,10 @@ def main() -> int:
               "reference_chars", "context_chars", "hyde_slots", "nr_definition", "small_cache", "repair_mode"):
         if base["metadata"].get(k) != cand["metadata"].get(k):
             print(f"  changed {k}: {base['metadata'].get(k)} -> {cand['metadata'].get(k)}")
+    hosts = (base["metadata"].get("host") or "local", cand["metadata"].get("host") or "local")
+    cross_host = hosts[0] != hosts[1]
+    if cross_host:
+        print(f"  host: {hosts[0]} -> {hosts[1]}: latency is shown but not judged (different machine and network)")
     if (base["metadata"].get("nr_definition") or 1) != (cand["metadata"].get("nr_definition") or 1):
         print("  WARNING: negative rejection is defined differently in the two runs; compare against a "
               "baseline re-scored with eval.application.rescore_nr")
@@ -64,8 +75,8 @@ def main() -> int:
     print(f"\n  {'metric':<44}{'baseline':>10}{'candidate':>11}{'delta':>9}  status")
     statuses = []
     for k in sorted(set(bm) | set(cm)):
-        rule, delta, status = classify(k, bm.get(k), cm.get(k))
-        if rule["kind"] == "info" and not a.all:
+        rule, delta, status = classify(k, bm.get(k), cm.get(k), cross_host)
+        if rule["kind"] == "info" and not a.all and not (cross_host and k in TIMING):
             continue
         statuses.append(status)
         mark = {"BLOCK": "  <-- FAIL", "REGRESSED": "  <-- review"}.get(status, "")

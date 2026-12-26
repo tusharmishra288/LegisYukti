@@ -255,6 +255,7 @@ Each cause was isolated by changing one thing at a time (`eval/core/check_retrie
 
 - **The pair was then checked together end to end,** including the 13 held-out questions. It showed no sign of overfitting: test precision 0.69 → 0.93.
 - **A feature was dropped on evidence:** no small model could tell a correct answer from the same answer with a fake section number (best 65 % against 50 % chance). So the in-app quality badge became deterministic: the share of cited sections found in the retrieved text.
+- **Reports:** [`eval/model_selection/reports/`](eval/model_selection/reports/) has the one-page results table for each tier, with the decision.
 - **Hosts:** only full or 8-bit hosts are used (`OPENROUTER_QUANTIZATIONS`). 4-bit hosts would save about $0.0001 per question at the cost of quality and run-to-run variance.
 
 </details>
@@ -352,7 +353,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 | After deploy and every 2 h (`space-keepalive.yml`) | **Canary:** 3 fixed questions on the live Space, checked by code (citation, expected Act, disclaimer, < 60 s) | Failure is reported; one-click rollback (`rollback.yml`) |
 | Hourly / daily / weekly (`eval-online.yml`) | Online scoring of new traces with the same metrics; **failures captured into `production.yaml` via a PR**; SLO report | An SLO breach opens an issue |
 
-**REVIEW (a guardrail such as latency or an uncalibrated judge metric moved) doesn't block,** because guardrails can move from network noise or from an intended trade-off (the repair step added about 3 s of p95 on purpose). Before merging a REVIEW, the PR comment asks for a decision: noise (re-run), intended trade-off (one line in the PR description), or regression (fix first).
+**REVIEW (a guardrail such as latency or an uncalibrated judge metric moved) doesn't block,** because guardrails can move from network noise or from an intended trade-off (the repair step added about 3 s of p95 on purpose). Before merging a REVIEW, the PR comment asks for a decision: noise (re-run), intended trade-off (one line in the PR description), or regression (fix first). Latency is only judged between runs on the same kind of machine (snapshots record `host: local | ci`); a GitHub runner vs the Mac a baseline was pinned on is shown but not judged, and real-world latency is watched by the canary and the production p95 SLO.
 
 **In production:**
 - LangSmith traces are PII-masked and tagged with the model IDs, prompt hash and release version.

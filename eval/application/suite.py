@@ -319,6 +319,7 @@ def metadata(label, ablation, sections):
             "nr_definition": NR_DEFINITION,
             "judge_cache": __import__("eval.application.judge", fromlist=["x"]).CACHE_ON,
             "app_cache": os.getenv("APP_CACHE", "on"),
+            "host": "ci" if os.getenv("GITHUB_ACTIONS") == "true" else "local",   # compare: timing only within a host
             "small_cache": "off" if (os.getenv("EVAL_SMALL_CACHE") or "off").lower() == "off" else "disk"}
 
 
