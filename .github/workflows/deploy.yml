@@ -34,7 +34,11 @@ jobs:
           HF_REPO="https://$HF_USERNAME:$HF_TOKEN@huggingface.co/spaces/$HF_USERNAME/$SPACE_NAME"
           git remote add hf $HF_REPO
           
-          # 3. The "Clean" Push
-          # We push master (local) to main (HF default)
-          # This carries the LFS pointers which HF will now accept
-          git push --force hf master:main
+          # 3. Push a one-commit snapshot of this tree to the Space, without eval/.cache.
+          # The eval caches (SQLite) are committed for CI but are binary files, which HF
+          # rejects unless they're in Xet/LFS - and the app never uses them. A parentless
+          # snapshot also keeps their older versions in git history out of the push.
+          git checkout -q --orphan hf-snapshot
+          git rm -r -q --cached --ignore-unmatch eval/.cache
+          git commit -q -m "Deploy ${GITHUB_SHA}"
+          git push --force hf hf-snapshot:main

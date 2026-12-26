@@ -31,5 +31,12 @@ jobs:
           git config --global user.email "actions@github.com"
           git config --global user.name "GitHub Actions"
           git remote add hf "https://$HF_USERNAME:$HF_TOKEN@huggingface.co/spaces/$HF_USERNAME/$SPACE_NAME"
-          git push --force hf "$TARGET:main"
+          # Same as deploy.yml: a one-commit snapshot of $TARGET's tree without eval/.cache
+          # (binary eval caches HF rejects; the app doesn't use them).
+          git lfs fetch origin "$TARGET"
+          git checkout -q --orphan hf-snapshot "$TARGET"
+          git lfs checkout
+          git rm -r -q --cached --ignore-unmatch eval/.cache
+          git commit -q -m "Rollback to $TARGET"
+          git push --force hf hf-snapshot:main
           echo "::notice::Space rolled back to $TARGET. Revert the bad commit on master too, or the next deploy re-ships it."
