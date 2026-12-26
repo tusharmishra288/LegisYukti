@@ -192,10 +192,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh issue create --title "Canary failed ($(date -u '+%F %H:%M') UTC, ${{ github.event_name }})" \
-            --body "The live app failed a canary question. Run log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # One open issue at a time: a persistent failure adds comments every 2 h instead of new issues.
+          log="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          open=$(gh issue list --state open --search "Canary failed in:title" --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still failing ($(date -u '+%F %H:%M') UTC, ${{ github.event_name }}). Run log: $log"
+          else
+            gh issue create --title "Canary failed ($(date -u '+%F %H:%M') UTC, ${{ github.event_name }})" \
+              --body "The live app failed a canary question. Run log: $log
 
-          If this followed a deploy, roll back: Actions -> Rollback HF Space -> Run workflow."
+          If this followed a deploy, roll back: Actions -> Rollback HF Space -> Run workflow. Close this issue once it's fixed."
+          fi
 
       - name: Upload screenshot
         if: always() && steps.space.outputs.skip != 'true'
