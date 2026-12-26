@@ -55,19 +55,32 @@ def tracer(opted_out: bool = False):
 def run_metadata() -> dict:
     return {"app_version": os.getenv("APP_VERSION", "dev"),
             "model_big": os.getenv("MODEL_BIG", "default"), "model_small": os.getenv("MODEL_SMALL", "default"),
-            "collection": os.getenv("QDRANT_COLLECTION", "indian_legal_library")}
+            "collection": os.getenv("QDRANT_COLLECTION") or "indian_legal_library_v3"}
 
 
 def new_run_id() -> uuid.UUID:
     return uuid.uuid4()
 
 
+@lru_cache(maxsize=1)
+def _project_id():
+    """The tracing project's id: LangSmith now wants feedback tied to a project (session)."""
+    try:
+        return client().read_project(project_name=PROJECT).id
+    except Exception:
+        return None
+
+
 def feedback(run_id, key: str, score=None, value=None, comment: str | None = None) -> None:
     """Attach feedback to a traced run. Silent no-op when tracing is off."""
     if not TRACING or not run_id:
         return
+    kwargs = dict(score=score, value=value, comment=redact(comment) if comment else None)
     try:
-        client().create_feedback(run_id, key, score=score, value=value,
-                                 comment=redact(comment) if comment else None)
+        pid = _project_id()
+        try:
+            client().create_feedback(run_id, key, **kwargs, **({"project_id": pid} if pid else {}))
+        except TypeError:               # an SDK without project_id: send it the old way
+            client().create_feedback(run_id, key, **kwargs)
     except Exception as e:
         logger.warning(f"Feedback '{key}' not sent: {e}")
