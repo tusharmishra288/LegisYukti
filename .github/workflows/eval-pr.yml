@@ -1,10 +1,11 @@
 name: Eval gate (PR)
 
-# Stage 4 release gate. Runs on every PR that touches the app or the evals; make it a
+# Release gate (README > Evaluation, stage 4). Runs on every PR to master; make it a
 # required status check on master (branch protection) so nothing merges - and
 # therefore nothing deploys - without passing.
-#   Stage 1: golden set vs index + keyword routing (no LLM)
-#   Stage 3: quick suite (~20 cases + safety) vs eval/baselines/baseline_quick.json
+#   Core-logic checks (no LLM): golden set vs the vector store, keyword routing replay
+#   Quick eval suite (~20 cases + safety) vs eval/baselines/baseline_quick.json
+#   Model selection (stage 2) is not part of the gate: it runs by hand only when models change.
 # compare.py exit codes: 0 PASS, 1 FAIL (blocks), 2 REVIEW (warning, doesn't block)
 
 # No `paths:` filter here: a required check that never starts blocks the PR forever. The job
@@ -60,15 +61,15 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         run: uv sync --group eval --frozen
 
-      - name: Stage 1 - golden set vs vector store
+      - name: Core check - golden set vs vector store
         if: steps.changes.outputs.run == 'true'
         run: uv run python -m eval.core.validate_goldens --skip-pdf
 
-      - name: Stage 1 - keyword routing replay
+      - name: Core check - keyword routing replay
         if: steps.changes.outputs.run == 'true'
         run: uv run python -m eval.core.check_routing
 
-      - name: Stage 3 - quick suite
+      - name: Quick eval suite
         if: steps.changes.outputs.run == 'true'
         run: uv run python -m eval.application.suite --label pr --quick --sections retrieval generation e2e safety
 

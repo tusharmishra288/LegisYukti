@@ -1,6 +1,6 @@
 name: Online evaluation
 
-# Stage 5. Scores production traces (LangSmith) with the same metrics as offline,
+# Production monitoring (README > Evaluation, stage 5). Scores production traces (LangSmith) with the same metrics as offline,
 # captures failures into the golden set as a PR, and checks SLOs weekly.
 # Light install (no torch): eval code doesn't import the app here.
 

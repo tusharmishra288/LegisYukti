@@ -1,6 +1,6 @@
 name: Eval full suite (weekly)
 
-# The full Stage 3 suite against the pinned baseline. Weekly (not nightly) to stay
+# The full application eval suite (README > Evaluation, stage 3) against the pinned baseline. Weekly (not nightly) to stay
 # inside free-tier LLM quotas; run it by hand before a release.
 
 on:
