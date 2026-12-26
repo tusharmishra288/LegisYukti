@@ -63,8 +63,8 @@ def new_run_id() -> uuid.UUID:
 
 
 @lru_cache(maxsize=1)
-def _project_id():
-    """The tracing project's id: LangSmith now wants feedback tied to a project (session)."""
+def _session_id():
+    """The tracing project's id. LangSmith calls a project a "session"."""
     try:
         return client().read_project(project_name=PROJECT).id
     except Exception:
@@ -72,15 +72,22 @@ def _project_id():
 
 
 def feedback(run_id, key: str, score=None, value=None, comment: str | None = None) -> None:
-    """Attach feedback to a traced run. Silent no-op when tracing is off."""
+    """Attach feedback to a traced run. Silent no-op when tracing is off.
+
+    As LangSmith's SDK documents: trace_id = the root run's id (the app passes the graph's
+    run_id, which is the root) and session_id = the project's id. Without session_id the SDK
+    warns that run-only feedback will stop working; project_id must NOT be used with run_id
+    (rejected). Each fallback still records the feedback on older SDKs."""
     if not TRACING or not run_id:
         return
     kwargs = dict(score=score, value=value, comment=redact(comment) if comment else None)
-    try:
-        pid = _project_id()
+    sid = _session_id()
+    attempts = ([dict(trace_id=run_id, session_id=sid)] if sid else []) + [dict(trace_id=run_id), {}]
+    error = None
+    for extra in attempts:
         try:
-            client().create_feedback(run_id, key, **kwargs, **({"project_id": pid} if pid else {}))
-        except TypeError:               # an SDK without project_id: send it the old way
-            client().create_feedback(run_id, key, **kwargs)
-    except Exception as e:
-        logger.warning(f"Feedback '{key}' not sent: {e}")
+            client().create_feedback(run_id, key, **extra, **kwargs)
+            return
+        except Exception as e:
+            error = e
+    logger.warning(f"Feedback '{key}' not sent: {error}")
