@@ -38,7 +38,7 @@ jobs:
     env:
       QDRANT_URL: ${{ secrets.QDRANT_URL }}
       QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
-      COLLECTION: indian_legal_library
+      COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library_v3' }}   # the live collection (was the old v1 name)
 
     steps:
       - name: Verify secrets are configured

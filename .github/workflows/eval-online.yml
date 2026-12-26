@@ -1,0 +1,82 @@
+name: Online evaluation
+
+# Production monitoring (README > Evaluation, stage 5). Scores production traces (LangSmith) with the same metrics as offline,
+# captures failures into the golden set as a PR, and checks SLOs weekly.
+# Light install (no torch): eval code doesn't import the app here.
+
+on:
+  schedule:
+    - cron: '17 * * * *'      # hourly: score new traces
+    - cron: '41 20 * * *'     # daily 02:11 IST: capture failures -> PR
+    - cron: '53 3 * * 1'      # weekly Mon 09:23 IST: SLO report
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "score | capture | slo"
+        default: score
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  online:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+      LANGSMITH_PROJECT: ${{ vars.LANGSMITH_PROJECT || 'legisyukti-prod' }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QDRANT_URL: ${{ secrets.QDRANT_URL }}
+      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library_v3' }}
+      MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
+      DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+      JOB: ${{ github.event.schedule == '41 20 * * *' && 'capture' || github.event.schedule == '53 3 * * 1' && 'slo' || inputs.job || 'score' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet "deepeval==4.3.4" langsmith "qdrant-client>=1.19,<1.21" pyyaml python-dotenv langchain-openrouter
+
+      - name: Score new traces
+        if: env.JOB == 'score'
+        run: python -m eval.online.online_score --hours 2
+
+      - name: Capture failures
+        if: env.JOB == 'capture'
+        run: |
+          python -m eval.online.online_score --hours 24
+          python -m eval.online.capture_failures --hours 24
+      - name: Open PR with captured cases
+        if: env.JOB == 'capture'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          add-paths: eval/goldens/production.yaml
+          branch: goldens/production-failures
+          title: "goldens: production failures captured"
+          commit-message: "goldens: add production failures"
+          body: |
+            Captured automatically by eval/online/capture_failures.py.
+            They are regression-tested on reference-free checks from the next suite run.
+            To use them for statute correctness: confirm expected_acts / expected_sections /
+            key_points (`python -m eval.lookup "<Act>" <section>`) and set label_status: confirmed.
+
+      - name: SLO report
+        id: slo
+        if: env.JOB == 'slo'
+        run: python -m eval.online.online_score --slo --days 7
+      - name: Open an issue on SLO breach
+        if: failure() && steps.slo.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "SLO breach ($(date -u +%F))" --body-file slo_report.md
+
+      - name: Keep this schedule from being auto-disabled
+        if: always() && env.JOB == 'slo'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/eval-online.yml/enable" || true

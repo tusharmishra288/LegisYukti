@@ -1,0 +1,141 @@
+name: Eval gate (PR)
+
+# Release gate (README > Evaluation, stage 4). Runs on every PR to master; make it a
+# required status check on master (branch protection) so nothing merges - and
+# therefore nothing deploys - without passing.
+#   Core-logic checks (no LLM): golden set vs the vector store, keyword routing replay
+#   Quick eval suite (~20 cases + safety) vs eval/baselines/baseline_quick.json
+#   Model selection (stage 2) is not part of the gate: it runs by hand only when models change.
+# compare.py exit codes: 0 PASS, 1 FAIL (blocks), 2 REVIEW (warning, doesn't block)
+
+# No `paths:` filter here: a required check that never starts blocks the PR forever. The job
+# always runs and skips the eval steps when only docs etc. changed (still reports success).
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: eval-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write      # the verdict comment on the PR
+    timeout-minutes: 120
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QDRANT_URL: ${{ secrets.QDRANT_URL }}
+      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library_v3' }}
+      MODEL_BIG: ${{ vars.MODEL_BIG }}
+      MODEL_SMALL: ${{ vars.MODEL_SMALL }}
+      MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
+      DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+      DEVICE_TYPE: cpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Did the app or the evals change?
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(src/|app\.py$|eval/|pyproject\.toml$|uv\.lock$|\.github/workflows/eval-pr\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No app or eval files changed - eval skipped (check passes)."
+          fi
+
+      - uses: astral-sh/setup-uv@v6
+        if: steps.changes.outputs.run == 'true'
+        with:
+          enable-cache: true
+
+      - name: Install (app + eval group)
+        if: steps.changes.outputs.run == 'true'
+        run: uv sync --group eval --frozen
+
+      - name: Core check - golden set vs vector store
+        if: steps.changes.outputs.run == 'true'
+        run: uv run python -m eval.core.validate_goldens --skip-pdf
+
+      - name: Core check - keyword routing replay
+        if: steps.changes.outputs.run == 'true'
+        run: uv run python -m eval.core.check_routing
+
+      - name: Quick eval suite
+        if: steps.changes.outputs.run == 'true'
+        run: uv run python -m eval.application.suite --label pr --quick --sections retrieval generation e2e safety
+
+      - name: Compare with pinned quick baseline
+        id: compare
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          if [ ! -f eval/baselines/baseline_quick.json ]; then
+            echo "::warning::No eval/baselines/baseline_quick.json pinned yet - skipping compare."
+            echo "code=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          set +e
+          uv run python -m eval.application.compare eval/results/snapshot_pr.json \
+            --baseline eval/baselines/baseline_quick.json | tee compare.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          { echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      # One comment per PR, updated in place: shown on REVIEW / FAIL, and turned into a short
+      # "now PASS" note if a later push fixes it. Dependabot PRs get a read-only token, so a
+      # failed comment is only a warning.
+      - name: Post the verdict on the PR
+        if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request' && steps.compare.outputs.code != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CODE: ${{ steps.compare.outputs.code }}
+        run: |
+          verdict=$(case "$CODE" in 0) echo PASS;; 1) echo FAIL;; 2) echo REVIEW;; *) echo ERROR;; esac)
+          {
+            echo "<!-- eval-gate -->"
+            echo "### Eval gate: **$verdict** (quick suite vs \`baseline_quick.json\`)"
+            if [ "$verdict" = "REVIEW" ]; then
+              echo
+              echo "A guardrail moved past its tolerance; the merge is allowed, but decide before merging:"
+              echo "- **Noise?** e.g. latency with a slow environment probe (see the run summary) -> re-run the job."
+              echo "- **Intended trade-off?** -> add one line to the PR description (e.g. \"p95 +3 s for the repair step\")."
+              echo "- **Real regression?** -> fix it before merging."
+            elif [ "$verdict" = "FAIL" ]; then
+              echo
+              echo "A gate failed (legal hard check, safety, or a calibrated judge metric beyond noise): merging is blocked."
+            fi
+            if [ -f compare.txt ] && [ "$verdict" != "PASS" ]; then
+              echo; echo '```'; grep -E "<--|VERDICT|changed" compare.txt || true; echo '```'
+              echo "Full table: the job summary."
+            fi
+          } > comment.md
+          if [ "$verdict" = "PASS" ]; then
+            gh pr comment "$PR" --edit-last --body-file comment.md 2>/dev/null || true   # only updates an earlier comment
+          else
+            gh pr comment "$PR" --edit-last --create-if-none --body-file comment.md \
+              || gh pr comment "$PR" --body-file comment.md \
+              || echo "::warning::Could not comment on the PR (read-only token?)."
+          fi
+
+      - name: Gate (FAIL blocks; REVIEW warns)
+        if: steps.changes.outputs.run == 'true' && steps.compare.outputs.code != ''
+        run: |
+          code="${{ steps.compare.outputs.code }}"
+          if [ "$code" = "2" ]; then echo "::warning::REVIEW - a guardrail regressed; see the PR comment."; exit 0; fi
+          exit "$code"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.changes.outputs.run == 'true'
+        with:
+          name: eval-results
+          path: eval/results/
+          retention-days: 14

@@ -18,7 +18,6 @@ dependencies = [
     "langchain-core>=1.2.14",
     "langchain-docling>=2.0.0",
     "langchain-experimental>=0.4.1",
-    "langchain-groq>=1.1.2",
     "langchain-huggingface>=1.2.0",
     "langchain-qdrant>=1.1.0",
     "langgraph>=1.0.10",
@@ -33,20 +32,27 @@ dependencies = [
     "sentence-transformers>=5.2.3",
     "streamlit>=1.54.0",
     "tqdm>=4.67.3",
-    "transformers>=5.0.0",  # CVE-2026-1839: torch.load() without weights_only=True fixed in 5.0.0
+    "transformers>=5.0.0",  # CVE-2026-1839 fixed in 5.0.0. CVE-2026-145808 (fixed in 5.25.0) only affects the `transformers serve` HTTP server, which this app never runs; 5.25 needs huggingface-hub 2.4 -> click>=8.4.2, which deepeval 4.3.x (eval) caps below 8.4
     "pillow>=13.0.0",
-    "torch>=2.10.0",  
-    "torchvision>=0.25.0", 
-    "torchaudio>=2.10.0"
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+    "torchaudio>=2.10.0",
+    "langchain-openrouter>=0.2.9",
 ]
 
 [tool.uv]
-# Force a patched Pillow across all sub-dependencies (Docling/TorchVision etc)
+# Security floors forced across all sub-dependencies (Docling, TorchVision, HF Hub, ...).
+# orjson and pillow have open advisories with no fixed release yet (Dec 2026); see README › Security & Performance.
 override-dependencies = [
     "pillow>=13.0.0",  # security floor (52 advisories fixed in 13.x)
+    "filelock>=4.3.0",  # security floor: 30 advisories (CVE-2026-144333 ... -144405) fixed in 4.3.0
+    "soupsieve>=4.0.0",  # security floor: CVE-2026-126190 (GHSA-mmhr-3c5m-f64f) fixed in 4.0.0
     "grpcio<1.78.1"  # 1.78.1 is yanked — caused gcloud serverless outage
 ]
 index-strategy = "unsafe-best-match"
+# Local `uv sync` / `uv run` include the eval tools; the Docker image (`uv pip install .`)
+# does not, so DeepEval and its dependencies stay out of the Space.
+default-groups = ["eval"]
 
 [[tool.uv.index]]
 name = "pytorch-cu126" # Updated to cu126
@@ -62,4 +68,11 @@ torchvision = [
 ]
 torchaudio = [
     { index = "pytorch-cu126", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[dependency-groups]
+eval = [
+    "deepeval>=4.3.4,<4.4",  # 4.x API (SingleTurnParams, PIILeakageMetric); 2.9.3 crashed on import with sentry-sdk 3
+    "fonttools>=4.69.1",
+    "pypdf>=7.2.0",
 ]

@@ -30,7 +30,7 @@ from qdrant_client.http.models import Distance, VectorParams, SparseVectorParams
 from langchain_qdrant import QdrantVectorStore, RetrievalMode, FastEmbedSparse
 from langchain_classic.retrievers import MultiQueryRetriever, ContextualCompressionRetriever
 from langchain_community.document_compressors.flashrank_rerank import FlashrankRerank
-from .config import DEVICE, EMBED_MODEL_ID, CACHE_DIR, HF_TOKEN, QDRANT_URL, QDRANT_API_KEY
+from .config import DEVICE, EMBED_MODEL_ID, CACHE_DIR, HF_TOKEN, QDRANT_URL, QDRANT_API_KEY, QDRANT_COLLECTION
 
 VECTOR_STORE = None  # Global vector store instance for caching
 
@@ -49,6 +49,9 @@ def load_embeddings():
         model_name=EMBED_MODEL_ID,
         model_kwargs={'device': DEVICE, 'token': HF_TOKEN},
         encode_kwargs={'normalize_embeddings': True, 'batch_size': 32},
+        # e5 is asymmetric: chunks are stored as "passage: ...", so queries need "query: "
+        # (eval/core/check_retrieval: dense top-30 hit rate 0.79 -> 0.84 with the prefix)
+        query_encode_kwargs={'normalize_embeddings': True, 'prompt': 'query: '},
         cache_folder=str(CACHE_DIR / "huggingface")
     )
 
@@ -101,7 +104,7 @@ def get_vector_store():
         # Connect to Qdrant Cloud with authentication
         # timeout=30 prevents indefinite hangs when Qdrant wakes from inactivity sleep
         client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=30)
-        collection_name = "indian_legal_library"
+        collection_name = QDRANT_COLLECTION
 
         # Check if collection exists, create if not
         collections = client.get_collections().collections
@@ -143,7 +146,40 @@ def get_vector_store():
         logger.critical(f"🛑  Failed to initialize Vector Store: {e}")
         raise
 
-def get_retriever(llm_for_queries, law_name_filter=None):
+@lru_cache(maxsize=1)
+def get_law_names() -> tuple[str, ...]:
+    """Statutes actually present in the vector store (distinct metadata.law_name).
+
+    The router's Act menu is built from this, so adding or updating a statute only
+    needs the PDF re-ingested - no code change. Uses Qdrant's facet API on the
+    existing keyword payload index.
+    """
+    vs = get_vector_store()
+    res = vs.client.facet(collection_name=QDRANT_COLLECTION, key="metadata.law_name", limit=200, exact=True)
+    names = tuple(sorted(h.value for h in res.hits if h.value))
+    logger.info(f"📚 Statutes in '{QDRANT_COLLECTION}': {len(names)}")
+    return names
+
+
+def _law_filter(law_name_filter):
+    """Qdrant payload filter for one Act or a list of Acts (OR); None for a global search."""
+    if not law_name_filter:
+        return None
+    match = (models.MatchAny(any=law_name_filter) if isinstance(law_name_filter, list)
+             else models.MatchValue(value=law_name_filter))
+    return models.Filter(must=[models.FieldCondition(key="metadata.law_name", match=match)])
+
+
+def hyde_candidates(passage: str, law_name_filter=None, k: int = 30):
+    """Dense top-k for a hypothetical statute passage (HyDE). Stored chunks begin with
+    "passage: ", so the passage is embedded the same way (document-to-document match)."""
+    vs = get_vector_store()
+    vec = vs.embeddings.embed_documents(["passage: " + passage])[0]
+    return vs.max_marginal_relevance_search_by_vector(vec, k=k, fetch_k=k, lambda_mult=1.0,
+                                                      filter=_law_filter(law_name_filter))
+
+
+def get_retriever(llm_for_queries, law_name_filter=None, multi_query=True):
     """Create a multi-stage legal document retrieval pipeline.
 
     Builds a sophisticated retrieval system with query expansion, filtering,
@@ -170,8 +206,10 @@ def get_retriever(llm_for_queries, law_name_filter=None):
     # Multi-query expansion prompt for comprehensive legal search
     MULTI_QUERY_PROMPT = mqr_prompt()
 
-    # Base retrieval configuration with MMR (Maximal Marginal Relevance)
-    search_kwargs={"k": 10, "fetch_k": 30, 'lambda_mult': 0.7}  # Retrieve 30, return 10 diverse results
+    # Dense top-30 (MMR with lambda_mult=1.0 is plain relevance order). langchain-qdrant's
+    # MMR searches the dense vector only, and MMR k=10 of 30 dropped expected sections
+    # before the reranker saw them; the reranker picks the final top 10 from all 30.
+    search_kwargs={"k": 30, "fetch_k": 30, 'lambda_mult': 1.0}
 
     # Apply payload filtering if specific law requested
     if law_name_filter:
@@ -191,16 +229,19 @@ def get_retriever(llm_for_queries, law_name_filter=None):
             ]
         )
 
-    # Create base retriever with MMR for diversity
     base_ret = vs.as_retriever(search_type="mmr", search_kwargs=search_kwargs)
+    compressor = get_reranker()
+    if not multi_query or llm_for_queries is None:     # eval/core/check_retrieval: no LLM call
+        return ContextualCompressionRetriever(base_compressor=compressor, base_retriever=base_ret)
 
     # Add multi-query expansion for broader search coverage
     query_chain = MULTI_QUERY_PROMPT | llm_for_queries | StrictLegalQueryParser()
-    mq_ret = MultiQueryRetriever(retriever=base_ret, llm_chain=query_chain, parser_key='lines')
+    # include_original: the user's own question is searched alongside the rewrites
+    # (MultiQueryRetriever leaves it out by default).
+    mq_ret = MultiQueryRetriever(retriever=base_ret, llm_chain=query_chain, parser_key='lines',
+                                 include_original=True)
 
     # Apply contextual compression to reduce token usage
-    logger.debug("🚀  Loading FlashRank: ms-marco-MiniLM-L-12-v2")
-    compressor = get_reranker()
 
     logger.success("🚀  Retrieval Engine: Multi-Query + FlashRank Reranker is ready.")
     return ContextualCompressionRetriever(base_compressor=compressor, base_retriever=mq_ret)

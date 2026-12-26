@@ -33,4 +33,17 @@ Thumbs.db
 # full answer + context text, so they are large and churn on every run.
 # Force-add a reference run if you want it versioned:  git add -f eval/results/baseline-final.json
 eval/results/
+# Local-only planning/prep docs (kept in project root, never committed)
 LegisYukti_Interview_Prep.md
+EVAL_README.md
+
+
+# env backups / variants (never commit keys); .env.example stays tracked
+.env.*
+!.env.example
+*.bak
+# Eval caches (README › Evaluation). Two are committed so CI's PR gate runs on the
+# same gemma texts and judge verdicts as the pinned baselines; anything else in here stays local.
+eval/.cache/*
+!eval/.cache/small_model.sqlite
+!eval/.cache/judge.sqlite

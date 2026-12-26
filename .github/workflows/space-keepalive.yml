@@ -27,6 +27,7 @@ on:
 permissions:
   actions: write   # last step re-enables this workflow (resets GitHub's 60-day timer)
   contents: read
+  issues: write    # canary failure -> issue
 
 concurrency:
   group: space-keepalive
@@ -44,6 +45,12 @@ jobs:
       SPACE_NAME: ${{ secrets.SPACE_NAME }}
 
     steps:
+      - name: Check out the canary script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: eval/release
+          sparse-checkout-cone-mode: false
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -171,12 +178,40 @@ jobs:
           sys.exit(0 if ok else 1)
           PY
 
+      - name: Canary questions (post-deploy check + synthetic monitoring)
+        # Asks the live app real questions and checks the answers (citation, disclaimer,
+        # latency). 1 question on the 2-hourly schedule, all 3 right after a deploy.
+        id: canary
+        if: steps.space.outputs.skip != 'true'
+        env:
+          SPACE_URL: ${{ steps.space.outputs.url }}
+        run: python eval/release/canary.py ${{ github.event_name == 'workflow_run' && '--all' || '' }}
+
+      - name: Open an issue if the canary failed
+        if: failure() && steps.canary.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One open issue at a time: a persistent failure adds comments every 2 h instead of new issues.
+          log="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          open=$(gh issue list --state open --search "Canary failed in:title" --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still failing ($(date -u '+%F %H:%M') UTC, ${{ github.event_name }}). Run log: $log"
+          else
+            gh issue create --title "Canary failed ($(date -u '+%F %H:%M') UTC, ${{ github.event_name }})" \
+              --body "The live app failed a canary question. Run log: $log
+
+          If this followed a deploy, roll back: Actions -> Rollback HF Space -> Run workflow. Close this issue once it's fixed."
+          fi
+
       - name: Upload screenshot
         if: always() && steps.space.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: space-screenshot
-          path: space.png
+          path: |
+            space.png
+            canary.png
           retention-days: 3
           if-no-files-found: ignore
 

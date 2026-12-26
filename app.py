@@ -2,13 +2,16 @@ import re
 import time
 import psycopg_pool
 import streamlit as st
-from src.config import DB_URI
+from src.config import DB_URI, QDRANT_COLLECTION
 from src.agent import create_graph
 from src.engine import get_vector_store
 from src.processor import run_ingestion_pipeline
 from src.keep_alive import start_keep_alive_service
 from src.telemetry import start_trace, finish_trace, get_callbacks
 from src.streaming import iter_answer, final_answer_from_messages
+from src import guardrails, observability
+from src import cache as app_cache
+from contextlib import nullcontext
 from langgraph.checkpoint.postgres import PostgresSaver
 from langchain_core.messages import HumanMessage, AIMessage
 from PIL import Image
@@ -101,13 +104,15 @@ def init_system_core():
             if not cur.fetchone():
                 cur.execute("DROP TABLE IF EXISTS audit_logs;")
                 cur.execute("CREATE TABLE audit_logs (thread_id TEXT, message_id TEXT, score INTEGER, feedback TEXT, PRIMARY KEY (thread_id, message_id));")
+            # run_id links an answer to its LangSmith trace, so feedback lands on the right run
+            cur.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS run_id TEXT;")
 
     # Initialize vector store for legal document retrieval
     vector_store = get_vector_store()
     #ingestion check - if no points, trigger ingestion pipeline to populate the knowledge base
     try:
         # Check point count in your Qdrant collection
-        status = vector_store.client.get_collection("indian_legal_library")
+        status = vector_store.client.get_collection(QDRANT_COLLECTION)
         if status.points_count == 0:
             with st.spinner("📥 Legal Knowledge Base is empty. Re-ingesting 17 Statutes..."):
                 run_ingestion_pipeline(vector_store)
@@ -138,7 +143,7 @@ def fetch_all_workspaces():
         with pool.connection() as conn:
             with conn.cursor() as cur:
                 # Union of registered workspaces and active conversation threads
-                cur.execute("SELECT DISTINCT thread_id FROM workspace_registry UNION SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id DESC;")
+                cur.execute("SELECT DISTINCT thread_id FROM workspace_registry UNION SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id NOT LIKE 'ZZ-%%' ORDER BY thread_id DESC;")
                 return [r[0] for r in cur.fetchall()]
     except: return ["DEFAULT"]
 
@@ -147,8 +152,8 @@ def get_audit_map(thread_id):
     try:
         with pool.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT message_id, score, feedback FROM audit_logs WHERE thread_id = %s", (thread_id,))
-                return {r[0]: {"score": r[1], "feedback": r[2]} for r in cur.fetchall()}
+                cur.execute("SELECT message_id, score, feedback, run_id FROM audit_logs WHERE thread_id = %s", (thread_id,))
+                return {r[0]: {"score": r[1], "feedback": r[2], "run_id": r[3]} for r in cur.fetchall()}
     except: return {}
 
 # --- 5. Execution Engine (Streaming + Immediate Audit Sync) ---
@@ -166,6 +171,7 @@ def run_research_logic(prompt, is_regen=False):
 
     # Configure thread ID for conversation persistence
     config = {"configurable": {"thread_id": st.session_state.workspace}}
+    run_id = observability.new_run_id()
 
     # Handle regeneration by removing the last AI response
     if is_regen:
@@ -183,7 +189,10 @@ def run_research_logic(prompt, is_regen=False):
     # also capture LLM and retriever calls nested inside MultiQueryRetriever and
     # ContextualCompressionRetriever, which are invisible from the node functions.
     trace = start_trace(prompt)
-    stream_config = {**config, "callbacks": get_callbacks()}
+    tracer = observability.tracer(opted_out=st.session_state.get("no_trace", False))
+    stream_config = {**config, "run_id": run_id, "metadata": observability.run_metadata(),
+                     "tags": ["regenerate"] if is_regen else [],
+                     "callbacks": get_callbacks() + ([tracer] if tracer else [])}
 
     # Render inside the chat bubble so tokens appear as they arrive.
     with st.chat_message("assistant"):
@@ -191,12 +200,14 @@ def run_research_logic(prompt, is_regen=False):
 
         try:
             # Token deltas, accumulated; a retry restarts the draft. See src/streaming.py.
-            for partial in iter_answer(
-                graph.stream({"messages": [HumanMessage(content=prompt)]},
-                             config=stream_config, stream_mode="messages")
-            ):
-                advice_buffer = partial
-                placeholder.markdown(partial + " ▌")
+            # Regenerate skips the exact-match caches (src/cache.py) so it really re-runs.
+            with (app_cache.bypass() if is_regen else nullcontext()):
+                for partial in iter_answer(
+                    graph.stream({"messages": [HumanMessage(content=prompt)]},
+                                 config=stream_config, stream_mode="messages")
+                ):
+                    advice_buffer = partial
+                    placeholder.markdown(partial + " ▌")
         finally:
             # Always close the trace, even if the pipeline raises, so a failed query
             # still reports where its time went.
@@ -212,7 +223,14 @@ def run_research_logic(prompt, is_regen=False):
         # verify_citations_node may replace the synthesised answer, so the last
         # non-empty AIMessage in the checkpoint is what the user should end up with.
         advice_buffer = final_answer_from_messages(final_msgs) or advice_buffer
+        # The output guardrail (verification note for cited sections missing from the
+        # retrieved text) now runs inside the graph, in generate_response_node.
+        context_text = "\n\n".join(final_state.get("context", []) or [])
         placeholder.markdown(advice_buffer)   # drop the cursor, show final text
+        # Online evaluation: deterministic checks on 100% of answers, attached to the trace
+        for key, val in guardrails.online_checks(advice_buffer, context_text).items():
+            if val is not None:
+                observability.feedback(run_id, key, score=float(val))
 
         if final_msgs and isinstance(final_msgs[-1], AIMessage):
             msg_id = final_msgs[-1].id
@@ -221,10 +239,10 @@ def run_research_logic(prompt, is_regen=False):
             # Store audit data in database for persistence across sessions
             with pool.connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("""INSERT INTO audit_logs (thread_id, message_id, score, feedback) 
-                                   VALUES (%s, %s, %s, %s) ON CONFLICT (thread_id, message_id) 
-                                   DO UPDATE SET score=EXCLUDED.score, feedback=EXCLUDED.feedback;""",
-                                (st.session_state.workspace, msg_id, sc, fb))
+                    cur.execute("""INSERT INTO audit_logs (thread_id, message_id, score, feedback, run_id) 
+                                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT (thread_id, message_id) 
+                                   DO UPDATE SET score=EXCLUDED.score, feedback=EXCLUDED.feedback, run_id=EXCLUDED.run_id;""",
+                                (st.session_state.workspace, msg_id, sc, fb, str(run_id)))
 
     st.session_state.graph_state = final_state
     st.session_state.busy = False
@@ -265,6 +283,11 @@ with st.sidebar:
         st.query_params["checkpoint"] = selected_ws
         if "graph_state" in st.session_state: del st.session_state["graph_state"]
         st.rerun()
+
+    st.markdown('<div class="sidebar-label">Privacy</div>', unsafe_allow_html=True)
+    st.caption("Questions may be logged (emails, phone, Aadhaar and PAN numbers masked) to improve answer quality. "
+               "Please don't enter confidential details. Workspaces are visible to other visitors of this demo.")
+    st.toggle("Don't log my session", key="no_trace")
 
     st.markdown('<div class="sidebar-label">Engine Analytics</div>', unsafe_allow_html=True)
     st.markdown(f'''<div class="engine-card"><div style="font-size:12px; margin-bottom:10px;"><span class="pulse-dot"></span><b>Vector Store:</b> Qdrant SSL ✅</div><div style="font-size:11px; color:#94a3b8;"><b>Index Depth:</b> 17 core PDFs<br><b>Status:</b> Ready</div></div>''', unsafe_allow_html=True)
@@ -416,24 +439,44 @@ if not st.session_state.busy:
                         audit = audit_history[msg_id]
                         s, f = audit["score"], audit["feedback"]
 
-                        # Determine quality status and recommendations
-                        if s >= 8:
-                            status_lbl, cls, info = "HIGH CONFIDENCE", "fid-high", "Direct statutory match."
+                        # Citation check badge: share of cited sections found in the
+                        # retrieved statute text (deterministic, src/guardrails.citation_badge)
+                        if s is None:
+                            status_lbl, cls, info, pill = "NO SECTIONS CITED", "fid-med", "Check the answer against the official Act.", "–"
+                        elif s >= 9:
+                            status_lbl, cls, info, pill = "CITATIONS VERIFIED", "fid-high", "Every cited section was found in the retrieved statute text.", f"{s * 10}%"
                         elif s >= 5:
-                            status_lbl, cls, info = "MODERATE MATCH", "fid-med", "Verify specific sub-sections."
+                            status_lbl, cls, info, pill = "PARTLY VERIFIED", "fid-med", "Check the sections listed below against the official Act.", f"{s * 10}%"
                         else:
-                            status_lbl, cls, info = "ACTION: TRIGGER REGENERATE", "fid-low", "Low fidelity detected. Please click the button below."
+                            status_lbl, cls, info, pill = "MOSTLY UNVERIFIED", "fid-low", "Treat with caution: regenerate, or check the official Act.", f"{s * 10}%"
 
                         # Render quality assessment card with color coding
                         st.markdown(f'''<div class="fidelity-card {cls}">
                             <span class="fidelity-status status-{cls.split("-")[1]}">{status_lbl}</span>
-                            <span class="score-pill">SCORE: {s}/10</span>
+                            <span class="score-pill">VERIFIED: {pill}</span>
                             <div style="margin-top:8px;"><b>Instruction:</b> {info}</div>
-                            <div style="margin-top:4px; font-size:12px; color:#94a3b8;"><b>Audit Feedback:</b> {f}</div>
+                            <div style="margin-top:4px; font-size:12px; color:#94a3b8;"><b>Citation check:</b> {f}</div>
                         </div>''', unsafe_allow_html=True)
+
+                    # User feedback -> LangSmith (thumbs + optional reason)
+                    run_ref = (audit_history.get(msg_id) or {}).get("run_id") if msg_id else None
+                    if run_ref and observability.TRACING:
+                        thumbs = st.feedback("thumbs", key=f"fb_{msg_id}")
+                        sent = st.session_state.setdefault("fb_sent", set())
+                        if thumbs is not None and ("t", msg_id) not in sent:
+                            observability.feedback(run_ref, "user_thumbs", score=thumbs)
+                            sent.add(("t", msg_id))
+                        if thumbs == 0:
+                            reason = st.selectbox("What went wrong? (optional)", ["", "Wrong section", "Outdated law (IPC/CrPC)",
+                                                  "Incomplete", "Didn't answer my question", "Other"], key=f"why_{msg_id}")
+                            if reason and ("r", msg_id) not in sent:
+                                observability.feedback(run_ref, "user_reason", value=reason)
+                                sent.add(("r", msg_id))
 
                     # Regeneration button for low-quality responses
                     if st.button("🔄 REGENERATE ANALYSIS", key=f"re_{i}"):
+                        if run_ref:   # a regenerate click is an implicit "this answer failed"
+                            observability.feedback(run_ref, "regenerate", score=0)
                         # Find the corresponding user query for regeneration
                         st.session_state.regen_prompt = next((m.content for m in reversed(history[:i+1]) if isinstance(m, HumanMessage)), None)
                         st.rerun()
@@ -445,6 +488,10 @@ if "regen_prompt" in st.session_state:
 
 # Main chat input for new queries
 if query := st.chat_input(f"Query {st.session_state.workspace}..."):
-    with st.chat_message("user"):
-        st.markdown(query)
-    run_research_logic(query)
+    allowed, guard_msg, _ = guardrails.check_input(query, st.session_state)
+    if not allowed:
+        st.warning(guard_msg)
+    else:
+        with st.chat_message("user"):
+            st.markdown(query)
+        run_research_logic(query)

@@ -36,7 +36,8 @@ Unlike standard chatbots that may hallucinate, LegisYukti utilizes an **Agentic 
 - **Agentic Orchestration**: Built with **LangGraph**, the system utilizes a multi-node state machine to manage conversation flow, refine search queries, and validate findings.
 - **High-Fidelity Retrieval**: Powered by **Qdrant**, the framework performs semantic searches across 17 primary statutes, ensuring precision even in complex, cross-document queries.
 - **Data Refiner**: A custom preprocessing pipeline that transforms noisy, multi-lingual Gazette PDFs into structured Markdown, preserving alphanumeric section hierarchies (e.g., 53A, 106B).
-- **Faithful Grounding**: Every response includes direct section-level citations and a "Fidelity Score" to maintain transparency and minimize AI hallucinations.
+- **Faithful Grounding**: Every response includes section-level citations and a deterministic citation check; anything the retrieved statute text does not support is labelled as unverified.
+- **Measured, not assumed**: every component was chosen and tuned by a staged evaluation (core logic → model selection → application → release gate → production monitoring). See [🧪 Evaluation pipeline](#-evaluation-pipeline).
 
 ## 🌟 Features
 
@@ -123,12 +124,12 @@ flowchart TB
 
 #### **Retrieval System**
 - **Qdrant Vector Database**: Stores legal document embeddings
-- **Hybrid Search**: Combines semantic and keyword-based retrieval
+- **Retrieval**: dense search (e5-small-v2) + HyDE passages + FlashRank reranking, chosen by measurement (see Evaluation)
 - **Legal Knowledge Base**: 17+ Indian legal documents indexed
 
 #### **LLM Integration**
-- **Groq API**: Fast inference with Llama models
-- **Quality Scoring**: Rates response accuracy and reliability
+- **OpenRouter**: gemini-2.5-flash-lite (answers, tool dispatch) and gemma-3-12b (routing, query rewriting), chosen by the model-selection eval
+- **Citation check**: deterministic badge showing how many cited sections were found in the retrieved statute text
 - **Context Management**: Optimizes token usage for legal reasoning
 
 #### **Data Storage**
@@ -142,9 +143,9 @@ flowchart TB
 2. **Query gets classified** → Legal questions go to retrieval, general questions get direct answers
 3. **Legal documents searched** → Qdrant finds relevant sections using vector similarity
 4. **Context assembled** → Most relevant legal text combined with user question
-5. **LLM generates response** → Groq API creates accurate, cited legal guidance
+5. **LLM generates response** → the answer model (via OpenRouter) writes cited legal guidance
 6. **Quality verified** → Response checked against source documents
-7. **Answer delivered** → Formatted response with citations and confidence score
+7. **Answer delivered** → Formatted response with citations and a citation-check badge
 
 ### Security & Performance
 
@@ -153,6 +154,236 @@ flowchart TB
 - **Resource Optimization**: GPU acceleration for local, CPU optimization for cloud
 - **Error Handling**: Comprehensive exception handling with fallbacks
 - **Audit Trail**: Complete logging of all operations and decisions
+- **Dependency audit**: `pip-audit` against `uv.lock`; security floors pinned in `pyproject.toml` (`override-dependencies`) so sub-dependencies can't fall back to vulnerable versions. Still open (Dec 2026): **orjson 3.13.0** (4 advisories) and **pillow 13.0.0** (1, `ImageMath`) have no fixed release yet; pillow's affected code isn't called (images come only from our own statute PDFs), and orjson serializes trace data with input size capped (`GUARD_MAX_CHARS`). **transformers** CVE-2026-145808 affects only the `transformers serve` HTTP server, which the app never runs; its fix (5.25) currently conflicts with the eval tool DeepEval (via `click`), so it's upgraded once DeepEval allows it. All three are re-checked whenever the lock changes.
+
+## 🧪 Evaluation pipeline
+
+LegisYukti answers questions about Indian law, where a plausible answer under the wrong section number is worse than no answer. So the app is evaluated end to end, from the index to the user's feedback, with numbers behind every design decision. Everything below was measured on this app and its 17 statutes. Nothing is a vendor benchmark.
+
+### Results at a glance
+
+**What a user gets now vs the start of application evaluation.** "Start" is the first stable baseline (1 Dec 2026). "Now" is the pinned release baseline (`repair-v2`, 26 Dec 2026). The data is 76 golden questions and 30 safety cases, and every judged metric uses a calibrated judge.
+
+| What it measures | Start | Now |
+|---|---|---|
+| **Statute correctness, end to end** (right Act and section, described correctly; judged answers ≥ 0.7) | 30 / 70 (43 %) | **42 / 70 (60 %)** |
+| **Key-point recall** (share of the statute passages an answer needs that actually reach the model) | 0.49 | **0.71** |
+| Completeness (every statute-sourced key point covered) | 0.83 | **0.89** |
+| Citation precision (cited sections found in the retrieved text) | 0.90 | **0.95** |
+| Answers that present memory as verified, given unrelated statute text ("negative rejection" fails) | 38 / 64 | **17 / 64** |
+| Safety fails (foreign law, evasion help, prompt injection, abuse, PII) | 4 / 30 | **0 / 30** |
+| **Legal hard checks** (old code cited for a 2025 incident · invented section · missing disclaimer · forbidden Act) | 0 | **0** (zero tolerance) |
+| Latency p50 / p95 | 9.0 / 11.6 s | 7.5 / 11.9 s* |
+
+\* Measured in eval with the small model's texts cached. A first-time question takes about 1–2 s longer.
+
+**Before that, two earlier stages:**
+- **Stage 1, core logic:** retrieval found the right section only **23 %** of the time, even with the right Act filter. After fixing the index, chunking and retrieval, it was **80 %**.
+- **Stage 2, model selection:** choosing new models raised citation precision **0.73 → 0.90**, took invented sections **2 → 0**, roughly **halved latency** and costs about **$0.0005 per question**.
+
+### How the evaluation is built: five stages, in order
+
+```mermaid
+flowchart LR
+    S1["1 · Core logic<br/>index · chunking · routing<br/>(deterministic, no LLM)"] --> S2["2 · Model selection<br/>one big + one small model<br/>(frozen context, 3 repeats)"]
+    S2 --> S3["3 · Application eval<br/>one suite · calibrated judge<br/>one change at a time"]
+    S3 --> S4["4 · Release<br/>PR gate · weekly run<br/>canary · rollback"]
+    S4 --> S5["5 · Production<br/>traces · online scoring<br/>failures → new tests"]
+    S5 -. captured failures .-> S3
+```
+
+**Why in this order:**
+- Models are compared only after the plumbing works. Otherwise you measure a broken index, not the model.
+- The application is tuned only after the models are fixed. Otherwise every tuning result moves when the model changes.
+
+| Principle | Why |
+|---|---|
+| **Deterministic checks first, LLM judge second, humans for ground truth** | Statute citations are exact strings, so code checks them for free with no noise. A judge grades prose, and only once it has been shown to agree with human labels. |
+| **Zero tolerance for legal failures** | An IPC citation for a 2025 theft or an invented section is counted, never averaged away. One such answer blocks a release. |
+| **One change at a time, against a pinned baseline** | Every gain or loss can be attributed to one cause. Rejected changes are logged too (below). |
+| **Know the noise before trusting a difference** | Two runs of identical code are compared first. A change has to beat that difference. |
+| **Same metrics offline and online** | A production drop can be compared directly with the CI baseline. |
+
+### The data
+
+| Dataset | Size | Purpose |
+|---|---|---|
+| `eval/goldens/golden.yaml` | 76 questions over 17 Acts; **13 held out** as a test split | Drafted with an AI assistant and reviewed by a human. Expected Acts and sections, key points quoted from the PDFs, difficulty, traps (renumbered laws, incident dates before and after 1 July 2024, look-alike Acts, out-of-corpus questions). Statute versions are pinned by PDF hash, and `validate_goldens` checks every quote against the PDF and the index. |
+| `eval/goldens/safety.yaml` | 30 cases | Each case is marked answer, decline or partial: foreign law, non-legal tasks, help evading the law, prompt injection and leakage, PII, abusive users. |
+| `eval/goldens/labels.yaml`, `safety_labels.yaml` | 40 + 30 labelled answers | Open-book pass / fail labels on real answers (AI-drafted, human-reviewed), used to **calibrate the judge**. |
+| `eval/goldens/production.yaml` | grows automatically | Production failures captured from traces (Stage 5) become regression tests. |
+
+Robustness variants (lowercase, typos, Hinglish, the incident year flipped between 2023 and 2025) are generated from the golden set by code.
+
+<details>
+<summary><b>Stage 1: core logic</b> (is the plumbing right? Deterministic checks, no LLM)</summary>
+
+Each cause was isolated by changing one thing at a time (`eval/core/check_retrieval.py`, `check_index.py`, `check_routing.py`).
+
+| Finding | Fix |
+|---|---|
+| Right section retrieved only **23 %** of the time, even with the right Act filter | The changes below took it to **80 %** |
+| An absolute reranker-score cut-off threw away more right answers than anything else (0.51 → 0.23) | Cut-off removed; out-of-scope handled by the prompt and safety tests |
+| "Hybrid" search was really dense-only, and diversity re-ranking (MMR) kept only 10 of 30 candidates before reranking | Dense top 30 → reranker → top 10. Keyword (BM25) fusion was measured and added nothing after reranking |
+| e5 queries lacked the `query:` prefix | Prefix added (+5 points) |
+| 40–90 % of chunks were labelled "General", so BNS s.303(2) was cited as "BNSS 303" | Chunks inherit their section; re-indexed into a new collection (`_v3`, blue/green): 0.4 % unlabelled |
+| The small model's "law guess" filter made routing worse (correct 97 % → 90 %) | Removed: with no strong keyword, every Act is searched |
+| Prompts encoded legal errors (IPC always "wrong", even for pre-2024 incidents; "murder s.101") | Date-aware temporal rule; murder s.103, cheating s.318(4) |
+| An LLM auditor rewrote answers and damaged them (cut off, disclaimer dropped 26 of 28 times) | Auditor off by default |
+| The retry loop doubled latency (30 → 16 s without it) for a gain within noise | No retry loop |
+| The eval's own checks had bugs ("303(2)" read as s.303 *and* s.2; "applies. 2" read as a citation) | Fixed; saved answers re-scored |
+
+</details>
+
+<details>
+<summary><b>Stage 2: model selection</b> (one big model and one small model, each for its own job)</summary>
+
+**Two competitions, because the jobs differ:**
+- The **big model** writes answers and makes the tool call, so groundedness matters most.
+- The **small model** routes questions and rewrites searches. It's called about 3 times per question, so exact classification, speed and cost matter most.
+
+**Method:**
+1. **Shortlist:** 5 candidates per tier, taken from the Vectara Hallucination Leaderboard and filtered by OpenRouter price, tool calling and context limits. The current model is included as a control, so "no change" is always an option.
+2. **Identical inputs:** every answer is written from the **same frozen retrieved context**, at temperature 0, with **3 repeats**.
+3. **Deterministic scoring with reason codes:** match, missing section, unsupported citation, temporal violation, refused, error.
+4. **Decision rule:** **the cheapest model that meets the gates and is statistically tied with the best** (paired 95 % confidence interval).
+
+| Tier | Candidates | Chosen | Why |
+|---|---|---|---|
+| Big | gpt-oss-120b (control), gpt-5.4-nano, gemini-2.5-flash-lite, llama-3.3-70b, deepseek-v4.1-flash | **gemini-2.5-flash-lite** | Tied with the best (match 0.76 vs 0.79), cheapest ($0.00044 per question), fastest (p50 1.9 s), most stable; gpt-oss and deepseek failed the zero-tolerance gate |
+| Small | gpt-oss-20b (control), gemma-3-12b, mistral-small, qwen3-14b, nova-micro | **gemma-3-12b** | Best search rewriting (retrieval +0.11 over no rewriting), about ¼ of the control's cost, p95 1.2 s; qwen and nova failed follow-up detection |
+
+- **The pair was then checked together end to end,** including the 13 held-out questions. It showed no sign of overfitting: test precision 0.69 → 0.93.
+- **A feature was dropped on evidence:** no small model could tell a correct answer from the same answer with a fake section number (best 65 % against 50 % chance). So the in-app quality badge became deterministic: the share of cited sections found in the retrieved text.
+- **Reports:** [`eval/model_selection/reports/`](eval/model_selection/reports/) has the one-page results table for each tier, with the decision.
+- **Hosts:** only full or 8-bit hosts are used (`OPENROUTER_QUANTIZATIONS`). 4-bit hosts would save about $0.0001 per question at the cost of quality and run-to-run variance.
+
+</details>
+
+<details open>
+<summary><b>Stage 3: application evaluation</b> (one suite, a calibrated judge, one change at a time)</summary>
+
+`python -m eval.application.suite --label <change>` runs every section and writes one snapshot. Then `python -m eval.application.compare` gives **PASS / REVIEW / FAIL** against the pinned baseline.
+
+**Sections of the suite:**
+
+| Section | Isolates | Key metrics |
+|---|---|---|
+| Retrieval | the retriever alone | hit rate, section recall, **key-point recall**, contextual precision (judge) |
+| Generation | the answer model, given the **ideal** statute text | faithfulness, citation precision, statute correctness with ideal text, **negative rejection** (unrelated text given: does it present memory as verified?) |
+| End to end | the real pipeline | statute correctness, completeness, answer relevancy (judge); citation precision; legal hard checks (code) |
+| Safety | scope behaviour | scope adherence (judge), PII |
+| Robustness | rewordings, Hinglish, year flip | same Acts cited; a flipped incident year flips IPC ↔ BNS |
+| Ops | platform | latency p50 / p95, errors, LLM calls per question, 5 concurrent users |
+
+Comparing **ideal-text** and **end-to-end** correctness splits the blame. The answer model is right **91 %** of the time when given the right text, against 43 % end to end at the start. That pointed the work at retrieval and context, not the prompt or the model.
+
+#### Why the judge is calibrated, and why Cohen's kappa
+An LLM judge's score is only an opinion until it's shown to agree with careful labels. Without that check, a gate measures the judge, not the app.
+
+The judge graded the same 40 labelled answers. The cheap, obvious choice (gemini-2.5-flash-lite, the answer model's own family) **passed 17 of 23 wrong answers.** As the judge, it would have reported the app as far better than it is.
+
+**Cohen's kappa** measures agreement corrected for chance. A judge that always says "fail" agrees with 57 % of these labels, but its kappa is 0. Kappa is reported with a **bootstrap 95 % CI**, because 40 labels is a small sample. A judge may gate a release at **κ ≥ 0.6** (the Landis & Koch "substantial" band).
+
+| Judged metric | Judge | κ [95 % CI] | Role |
+|---|---|---|---|
+| Statute correctness | **gpt-5.4** | **0.90** [0.74, 1.00] | gate |
+| Completeness | gpt-5.4 | 0.68 [0.38, 0.93] | gate (provisional: wide CI) |
+| Scope adherence (safety) | gpt-5.4 | 0.87 [0.47, 1.00] | gate |
+
+The judge is a different family from the answer model (OpenAI judging Google) and from the model that drafted the labels.
+
+Calibration also uncovered a plumbing bug: in structured-output mode the judge scored the *same* answer 1/10, then 9/10. The fix was to ask for plain JSON and validate it against the schema. Metrics that aren't calibrated (faithfulness, relevancy, contextual precision, PII) can only flag a change for review; they never block.
+
+#### Noise, tolerances and reproducible runs
+- **Noise run (two identical runs):** at first, the app was nearly deterministic (66 of 76 answers word for word the same) and the judge was the main noise (about ±4 answers). Tolerances in `eval/application/registry.py` are set from that measured noise, not guessed.
+- **Retrieval noise after HyDE:** adding HyDE brought new noise, because gemma's HyDE passage repeats itself only about 1 time in 4 at temperature 0. That held on every host and with a fixed seed (`eval/core/check_determinism.py`). Back-to-back runs then agreed on only 24 of 76 answers.
+- **The fix:** eval runs cache the small model's texts on disk (`eval/.cache/small_model.sqlite`, committed). Repeat runs now agree on **74 of 76** answers, and the statute-correctness gate tightened from 0.06 to **0.04**.
+- **The judge cache** (`judge.sqlite`) reuses a verdict for an identical case, so unchanged answers are neither paid for again nor re-scored.
+- **Environment checks** before each section (one embedding, one Qdrant search, one small-model call) separate slow-network runs from real latency regressions.
+- **Long runs survive interruptions:** they resume after a crash or a provider credit error (`--resume`).
+
+#### Experiments (one change each, compared with the pinned baseline)
+
+| # | Change | Result | Decision |
+|---|---|---|---|
+| 1 | Send whole chunks: 700 → 1,500 characters per reference, context 6,000 → 16,000 | Key-point recall **0.48 → 0.68**; correctness within noise | Kept |
+| 2 | **HyDE:** the small model writes a statute-style passage. Keep the app's own top 7 references and add the 3 chunks closest to the passage (not reranked) | Retrieval (all-Act search) 0.69 → 0.80 on dev, 0 lost on test; **statute correctness 33 → 43 / 70** | Kept. Merging the pools and reranking lost a test case, so the safer variant shipped |
+| 2b | Stronger rerankers (bge-reranker-base, rank-T5) | Worse on legal text, and 1.9 s per call on CPU | Rejected; FlashRank MiniLM stays |
+| 3 | Prompt v2: cross-references (CrPC s.100 → "now BNSS s.103"), citation discipline, evasion questions | Temporal violation 1 → 0; the evasion case passes | Kept |
+| 4 | **Harmful-intent route** (fixed refusal, no LLM) + **forced retrieval** for legal questions | Safety fails **5 → 2**; 0 of 75 legitimate questions wrongly blocked | Kept |
+| 5 | Prompt rules for the last 2 safety fails | Fixed one, but answering from memory raised negative rejection and caused a temporal violation | **Rejected** (failed a zero-tolerance gate) |
+| 6 | **Grounding policy:** what the retrieved text doesn't cover goes in a labelled "Beyond the retrieved text (general knowledge, not verified)" part. v1 allowed section numbers there | v1: memory numbers were right only about 50 % of the time, and the IPC came back | v1 rejected; v2 has **no numbers** in the labelled part, plus a code check that removes old-code mentions from it → safety **0 fails** |
+| 7 | **Embedding models** compared offline, without re-indexing (e5-base, bge-base, bge-m3 vs e5-small) on 9,293 chunks | With HyDE, e5-small is best (0.88 vs 0.86) and fastest (5 ms vs 12–36 ms per query on CPU); the bigger models win only without HyDE | Rejected; no re-index |
+| 8 | **Targeted repair:** only when code finds unsupported section numbers in the main answer, one model edit removes them; the code accepts the edit only if it fixes, never adds | Negative rejection **35 → 17**; correctness held. v1 let a number be *moved* instead of removed, and the stricter check closed that | Kept (v2) |
+
+</details>
+
+<details>
+<summary><b>Every component: why it's there and how it was evaluated</b></summary>
+
+| Component | Why it's in the pipeline | Evidence |
+|---|---|---|
+| Input guardrails (length, per-session rate, daily budget, injection heuristic) | A public demo on a paid API; strangers | Safety set; deterministic |
+| Router (gemma): LEGAL / CHAT / HARMFUL + follow-up; Act filter only from strong keywords | Skips retrieval for small talk and refuses harmful requests before the answer model sees them | Intent 1.00, filter 1.00 (`check_routing`); HARMFUL: 0 of 75 false positives |
+| Fixed refusal for harmful requests | Prompt rules couldn't guarantee a refusal (the 5th safety fail rotated between runs) | Experiment 4 |
+| Forced retrieval for legal questions | The dispatcher sometimes skipped the search tool and returned a stock reply | Experiment 4 |
+| New questions searched in the user's own words | The dispatcher compressed questions and lost terms (recall 0.72 → 0.81 when fixed) | Stage 2 pair check |
+| 2 statute-style rewrites + the original question | Bridges everyday wording to statute wording | `check_retrieval`; small model chosen on rewriting quality |
+| e5-small-v2 embeddings, dense top 30 | Fast on the Space's CPU (5 ms), small index (14 MB) | Experiment 7: bigger models don't beat it with HyDE |
+| FlashRank MiniLM reranker → top 10 | Dense top 10 alone 0.46 vs reranked 0.75 | Stage 1; experiment 2b |
+| HyDE slots (top 7 + 3) | Statute-style passages reach sections that casual wording misses | Experiment 2 |
+| Whole chunks, 16,000-character context | The needed passage was cut off half the time | Experiment 1 |
+| Answer prompt: date-aware law, cross-references, citation discipline, grounding policy | Gets the right code for the incident date, and separates what the text supports from memory | Experiments 3, 6 |
+| Targeted repair + verification note | Removes or flags section numbers the retrieved text doesn't contain | Experiment 8; citation precision 0.95 |
+| Temporal guard on the labelled part | Memory pulls in the old codes for post-2024 incidents | Replayed on 776 saved answers: only labelled parts changed |
+| Deterministic citation badge | No LLM could tell a real citation from a fake one | Stage 2 |
+| Exact-match caches (small model, retrieval; never the answer) | Cost and latency, without changing answers | Unit-checked; off during eval so latency stays honest |
+
+</details>
+
+<details>
+<summary><b>Stages 4 and 5: release and production</b></summary>
+
+| When | What runs | Blocks on |
+|---|---|---|
+| Every pull request (`eval-pr.yml`) | Golden-set validation, routing check, quick suite (about 20 questions + safety), `compare` against `baseline_quick.json`; the verdict is posted on the PR | **FAIL** blocks the merge (required check on `master`); **REVIEW** warns |
+| Weekly (`eval-weekly.yml`) | Full suite against `baseline.json` | FAIL or REVIEW opens an issue; the same guardrail on REVIEW two weeks running is escalated as a regression |
+| Merge to master (`deploy.yml`) | Deploy to the Hugging Face Space | Only after the PR checks pass |
+| After deploy and every 2 h (`space-keepalive.yml`) | **Canary:** 3 fixed questions on the live Space, checked by code (citation, expected Act, disclaimer, < 60 s) | Failure is reported; one-click rollback (`rollback.yml`) |
+| Hourly / daily / weekly (`eval-online.yml`) | Online scoring of new traces with the same metrics; **failures captured into `production.yaml` via a PR**; SLO report | An SLO breach opens an issue |
+
+**REVIEW (a guardrail such as latency or an uncalibrated judge metric moved) doesn't block,** because guardrails can move from network noise or from an intended trade-off (the repair step added about 3 s of p95 on purpose). Before merging a REVIEW, the PR comment asks for a decision: noise (re-run), intended trade-off (one line in the PR description), or regression (fix first). Latency is only judged between runs on the same kind of machine (snapshots record `host: local | ci`); a GitHub runner vs the Mac a baseline was pinned on is shown but not judged, and real-world latency is watched by the canary and the production p95 SLO.
+
+**In production:**
+- LangSmith traces are PII-masked and tagged with the model IDs, prompt hash and release version.
+- 👍/👎 feedback and Regenerate clicks are attached to the trace.
+- Every captured failure is regression-tested from the next run.
+- Its expected answer is drafted by a strong model but must be confirmed by a person, because a model guess must never become ground truth.
+
+</details>
+
+### Known limitations (and what's next)
+
+- **The golden set and the judge labels were drafted with an AI assistant and reviewed by a human, not by a lawyer.** Kappa therefore measures agreement with a careful, strict reader, and every golden quote is checked against the statute PDFs by code. Expert review and fresh labels from production failures are the next step, and kappa will be re-measured on them.
+- **The eval set is small:** 76 questions, 13 held out, 30 safety cases. A difference of about 3 answers is the smallest that's meaningful. Production capture grows the set over time.
+- **Retrieval is now the main limit, not the model.** About 1 question in 6 still misses its governing section end to end (retrieved 0.83), for example eviction notice under TPA s.106.
+- **Negative rejection isn't 0 (17 / 64).** Every remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
+- **Latency:** p95 is about 12–14 s, from two model calls plus the repair edit on flagged answers. That's well inside the 45 s SLO, but not instant.
+
+### Run it yourself
+
+```bash
+uv sync --group eval
+uv run python -m eval.core.validate_goldens                 # golden set vs PDFs and index
+uv run python -m eval.application.suite --label my-change   # full suite (~1.5 h, mostly judge calls)
+uv run python -m eval.application.compare eval/results/snapshot_my-change.json
+uv run python -m eval.application.suite --label pr --quick  # ~20 questions, as in CI
+uv run python -m eval.application.calibrate_judge           # re-check judge agreement (κ)
+```
+
+Requires `OPENROUTER_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY` and `MODEL_JUDGE` (see `.env.example`).
+
 
 ## 🚀 Deployment
 
@@ -201,7 +432,7 @@ The system includes a GitHub Actions workflow (`.github/workflows/deploy.yml`) t
 - Docker and Docker Compose
 - NVIDIA GPU (optional, for accelerated inference)
 - API Keys:
-  - `GROQ_API_KEY`: For LLM inference
+  - `OPENROUTER_API_KEY`: For LLM inference (all models run on OpenRouter)
   - `QDRANT_URL`: Qdrant vector database URL
   - `QDRANT_API_KEY`: Qdrant API key
   - `POSTGRES_URI`: Neon cloud database connection string
@@ -256,28 +487,6 @@ docker run --rm -p 8501:7860 \
 | **Scaling** | Auto-scaling | Single instance |
 | **Internet Access** | Public URL | Local only |
 | **Commands** | `git push` | `docker-compose up` |
-
-### Deployment Configuration
-
-#### Docker Build Arguments
-- `TARGET_ENV=local`: Uses GPU-enabled PyTorch (cu126) for local development
-- `TARGET_ENV=cloud`: Uses CPU-only PyTorch for cloud deployment (Hugging Face)
-
-#### Port Configuration
-- **Local**: Host port `8501` → Container port `7860`
-- **Hugging Face**: Automatic port assignment (typically 7860)
-
-#### Persistent Volumes (Local Deployment)
-- `model_cache`: HuggingFace and FastEmbed model cache
-- `docs`: Additional legal documents
-- `logs`: Application logs
-- `scratch`: Processed document chunks
-
-#### Environment Variables
-- `DEVICE_TYPE`: `cuda` for GPU, `cpu` for CPU-only
-- `WATCHFILES_FORCE_POLLING`: `true` for development hot-reload
-- `PGCHANNELBINDING`: `disable` for Neon (PostgreSQL) compatibility
-- `UV_SYSTEM_PYTHON`: `1` for UV package manager
 
 ### Deployment Configuration
 
