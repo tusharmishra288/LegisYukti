@@ -40,13 +40,50 @@ jobs:
           set +e
           uv run python -m eval.application.compare eval/results/snapshot_weekly.json | tee compare.txt
           code=${PIPESTATUS[0]}
+          set -e
           { echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          exit $([ "$code" = "1" ] && echo 1 || echo 0)
-      - name: Open an issue on FAIL
-        if: failure() && steps.compare.outcome == 'failure'
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      # FAIL -> issue. REVIEW -> issue too (small regressions that each pass a PR can add up).
+      # The same guardrail on REVIEW two weeks running -> escalated: fix it or deliberately re-pin.
+      - name: Open issues on FAIL / REVIEW (escalate repeats)
+        if: steps.compare.outputs.code == '1' || steps.compare.outputs.code == '2'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh issue create --title "Weekly eval FAIL ($(date -u +%F))" --body-file compare.txt
+          CODE: ${{ steps.compare.outputs.code }}
+        run: |
+          day=$(date -u +%F)
+          gh label create eval-review --color FBCA04 --description "Weekly eval guardrail REVIEW" 2>/dev/null || true
+          gh label create eval-regression --color D93F0B --description "Eval regression to fix or re-pin" 2>/dev/null || true
+          if [ "$CODE" = "1" ]; then
+            gh issue create --title "Weekly eval FAIL ($day)" --label eval-regression --body-file compare.txt
+            exit 0
+          fi
+          flagged=$(grep -- "<-- review" compare.txt | awk '{print $1}' | sort -u)
+          repeat=""
+          for n in $(gh issue list --label eval-review --state open --json number --jq '.[].number'); do
+            body=$(gh issue view "$n" --json body --jq .body)
+            for m in $flagged; do
+              if printf '%s' "$body" | grep -qF -- "$m"; then repeat="$repeat $m"; prev=$n; fi
+            done
+          done
+          repeat=$(echo $repeat | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          if [ -n "$repeat" ]; then
+            { echo "**Same guardrail on REVIEW two weeks running:** $repeat"
+              echo "Earlier: #$prev. Treat as a regression: fix it, or re-pin the baseline if the change is intended."
+              echo; echo '```'; cat compare.txt; echo '```'; } > body.md
+            gh issue create --title "Weekly eval: repeated REVIEW ($day)" --label eval-regression --body-file body.md
+          else
+            { echo "Guardrail(s) moved past tolerance: $(echo $flagged | tr '\n' ' ')"
+              echo "Decide: noise (re-run), intended trade-off (note it and close), or a regression (fix)."
+              echo; echo '```'; cat compare.txt; echo '```'; } > body.md
+            gh issue create --title "Weekly eval REVIEW ($day)" --label eval-review --body-file body.md
+          fi
+
+      - name: Fail the run on FAIL
+        if: steps.compare.outputs.code == '1'
+        run: exit 1
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

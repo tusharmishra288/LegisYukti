@@ -346,11 +346,13 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 
 | When | What runs | Blocks on |
 |---|---|---|
-| Every pull request (`eval-pr.yml`) | Golden-set validation, routing check, quick suite (about 20 questions + safety), `compare` against `baseline_quick.json` | Any gate fails |
-| Weekly (`eval-weekly.yml`) | Full suite against `baseline.json` | FAIL opens a GitHub issue |
+| Every pull request (`eval-pr.yml`) | Golden-set validation, routing check, quick suite (about 20 questions + safety), `compare` against `baseline_quick.json`; the verdict is posted on the PR | **FAIL** blocks the merge (required check on `master`); **REVIEW** warns |
+| Weekly (`eval-weekly.yml`) | Full suite against `baseline.json` | FAIL or REVIEW opens an issue; the same guardrail on REVIEW two weeks running is escalated as a regression |
 | Merge to master (`deploy.yml`) | Deploy to the Hugging Face Space | Only after the PR checks pass |
 | After deploy and every 2 h (`space-keepalive.yml`) | **Canary:** 3 fixed questions on the live Space, checked by code (citation, expected Act, disclaimer, < 60 s) | Failure is reported; one-click rollback (`rollback.yml`) |
 | Hourly / daily / weekly (`eval-online.yml`) | Online scoring of new traces with the same metrics; **failures captured into `production.yaml` via a PR**; SLO report | An SLO breach opens an issue |
+
+**REVIEW (a guardrail such as latency or an uncalibrated judge metric moved) doesn't block,** because guardrails can move from network noise or from an intended trade-off (the repair step added about 3 s of p95 on purpose). Before merging a REVIEW, the PR comment asks for a decision: noise (re-run), intended trade-off (one line in the PR description), or regression (fix first).
 
 **In production:**
 - LangSmith traces are PII-masked and tagged with the model IDs, prompt hash and release version.

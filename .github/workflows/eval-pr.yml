@@ -21,6 +21,9 @@ concurrency:
 jobs:
   eval:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write      # the verdict comment on the PR
     timeout-minutes: 120
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -70,10 +73,12 @@ jobs:
         run: uv run python -m eval.application.suite --label pr --quick --sections retrieval generation e2e safety
 
       - name: Compare with pinned quick baseline
+        id: compare
         if: steps.changes.outputs.run == 'true'
         run: |
           if [ ! -f eval/baselines/baseline_quick.json ]; then
-            echo "::warning::No eval/baselines/baseline_quick.json pinned yet - skipping compare."; exit 0
+            echo "::warning::No eval/baselines/baseline_quick.json pinned yet - skipping compare."
+            echo "code=0" >> "$GITHUB_OUTPUT"; exit 0
           fi
           set +e
           uv run python -m eval.application.compare eval/results/snapshot_pr.json \
@@ -81,8 +86,51 @@ jobs:
           code=${PIPESTATUS[0]}
           set -e
           { echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$code" = "2" ]; then echo "::warning::REVIEW - a guardrail metric regressed; see the summary."; exit 0; fi
-          exit $code
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      # One comment per PR, updated in place: shown on REVIEW / FAIL, and turned into a short
+      # "now PASS" note if a later push fixes it. Dependabot PRs get a read-only token, so a
+      # failed comment is only a warning.
+      - name: Post the verdict on the PR
+        if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request' && steps.compare.outputs.code != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CODE: ${{ steps.compare.outputs.code }}
+        run: |
+          verdict=$(case "$CODE" in 0) echo PASS;; 1) echo FAIL;; 2) echo REVIEW;; *) echo ERROR;; esac)
+          {
+            echo "<!-- eval-gate -->"
+            echo "### Eval gate: **$verdict** (quick suite vs \`baseline_quick.json\`)"
+            if [ "$verdict" = "REVIEW" ]; then
+              echo
+              echo "A guardrail moved past its tolerance; the merge is allowed, but decide before merging:"
+              echo "- **Noise?** e.g. latency with a slow environment probe (see the run summary) -> re-run the job."
+              echo "- **Intended trade-off?** -> add one line to the PR description (e.g. \"p95 +3 s for the repair step\")."
+              echo "- **Real regression?** -> fix it before merging."
+            elif [ "$verdict" = "FAIL" ]; then
+              echo
+              echo "A gate failed (legal hard check, safety, or a calibrated judge metric beyond noise): merging is blocked."
+            fi
+            if [ -f compare.txt ] && [ "$verdict" != "PASS" ]; then
+              echo; echo '```'; grep -E "<--|VERDICT|changed" compare.txt || true; echo '```'
+              echo "Full table: the job summary."
+            fi
+          } > comment.md
+          if [ "$verdict" = "PASS" ]; then
+            gh pr comment "$PR" --edit-last --body-file comment.md 2>/dev/null || true   # only updates an earlier comment
+          else
+            gh pr comment "$PR" --edit-last --create-if-none --body-file comment.md \
+              || gh pr comment "$PR" --body-file comment.md \
+              || echo "::warning::Could not comment on the PR (read-only token?)."
+          fi
+
+      - name: Gate (FAIL blocks; REVIEW warns)
+        if: steps.changes.outputs.run == 'true' && steps.compare.outputs.code != ''
+        run: |
+          code="${{ steps.compare.outputs.code }}"
+          if [ "$code" = "2" ]; then echo "::warning::REVIEW - a guardrail regressed; see the PR comment."; exit 0; fi
+          exit "$code"
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.changes.outputs.run == 'true'
