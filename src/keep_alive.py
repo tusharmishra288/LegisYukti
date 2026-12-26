@@ -53,6 +53,13 @@ class KeepAliveService:
             if response.status_code == 200:
                 logger.debug("✅ HF Space ping successful")
                 return True
+            if response.status_code == 429:
+                # HF's front proxy rate-limits the Space calling its own public URL (seen on every
+                # ping after the v1.0 deploy). A 429 still means the Space is up and reachable, so
+                # it counts as alive; retrying every 60 s would only add to the rate limit.
+                # Sleep prevention itself comes from the external GitHub keep-alive (every 2 h).
+                logger.debug("ℹ️ HF Space ping rate-limited (429) by HF's proxy; the Space is up")
+                return True
             logger.warning(f"⚠️ HF Space returned status {response.status_code}")
             return False
         except requests.RequestException as e:

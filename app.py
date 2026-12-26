@@ -120,6 +120,13 @@ def init_system_core():
         # If collection doesn't even exist, trigger pipeline
         with st.spinner("🆕 Initializing Statutory Library for the first time..."):
             run_ingestion_pipeline(vector_store)
+    # Warm the FlashRank reranker now: it loads lazily, and on a fresh Space its download made
+    # the first question ~11 s slower (v1.0 deploy trace: retrieval 16 s vs ~2 s warm).
+    try:
+        from src.engine import get_reranker
+        get_reranker()
+    except Exception:
+        pass
     # Start keep-alive inside cache_resource so it only runs once, not on every
     # Streamlit script re-run (which happens on each user connection).
     start_keep_alive_service(interval_minutes=10)
