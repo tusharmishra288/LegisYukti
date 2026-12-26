@@ -30,7 +30,7 @@ docling
 docling-core
 
 # --- Model Hubs & Transformers ---
-transformers>=5.0.0  # CVE-2026-1839: insecure torch.load() fixed in 5.0.0
+transformers>=5.0.0  # CVE-2026-1839 fixed in 5.0.0 (CVE-2026-145808 affects only `transformers serve`, not used)
 sentence-transformers
 huggingface-hub
 hf-xet
@@ -51,3 +51,6 @@ psycopg
 psycopg-pool
 psycopg[binary]
 
+# --- Security floors for transitive dependencies ---
+filelock>=4.3.0   # 30 advisories fixed in 4.3.0
+soupsieve>=4.0.0  # CVE-2026-126190 fixed in 4.0.0

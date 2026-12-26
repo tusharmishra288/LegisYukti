@@ -32,7 +32,7 @@ dependencies = [
     "sentence-transformers>=5.2.3",
     "streamlit>=1.54.0",
     "tqdm>=4.67.3",
-    "transformers>=5.0.0",  # CVE-2026-1839: torch.load() without weights_only=True fixed in 5.0.0
+    "transformers>=5.0.0",  # CVE-2026-1839 fixed in 5.0.0. CVE-2026-145808 (fixed in 5.25.0) only affects the `transformers serve` HTTP server, which this app never runs; 5.25 needs huggingface-hub 2.4 -> click>=8.4.2, which deepeval 4.3.x (eval) caps below 8.4
     "pillow>=13.0.0",
     "torch>=2.10.0",
     "torchvision>=0.25.0",
@@ -41,9 +41,12 @@ dependencies = [
 ]
 
 [tool.uv]
-# Force a patched Pillow across all sub-dependencies (Docling/TorchVision etc)
+# Security floors forced across all sub-dependencies (Docling, TorchVision, HF Hub, ...).
+# orjson and pillow have open advisories with no fixed release yet (Dec 2026); see README › Security & Performance.
 override-dependencies = [
     "pillow>=13.0.0",  # security floor (52 advisories fixed in 13.x)
+    "filelock>=4.3.0",  # security floor: 30 advisories (CVE-2026-144333 ... -144405) fixed in 4.3.0
+    "soupsieve>=4.0.0",  # security floor: CVE-2026-126190 (GHSA-mmhr-3c5m-f64f) fixed in 4.0.0
     "grpcio<1.78.1"  # 1.78.1 is yanked — caused gcloud serverless outage
 ]
 index-strategy = "unsafe-best-match"

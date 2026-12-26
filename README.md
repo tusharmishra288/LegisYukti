@@ -154,6 +154,7 @@ flowchart TB
 - **Resource Optimization**: GPU acceleration for local, CPU optimization for cloud
 - **Error Handling**: Comprehensive exception handling with fallbacks
 - **Audit Trail**: Complete logging of all operations and decisions
+- **Dependency audit**: `pip-audit` against `uv.lock`; security floors pinned in `pyproject.toml` (`override-dependencies`) so sub-dependencies can't fall back to vulnerable versions. Still open (Dec 2026): **orjson 3.13.0** (4 advisories) and **pillow 13.0.0** (1, `ImageMath`) have no fixed release yet; pillow's affected code isn't called (images come only from our own statute PDFs), and orjson serializes trace data with input size capped (`GUARD_MAX_CHARS`). **transformers** CVE-2026-145808 affects only the `transformers serve` HTTP server, which the app never runs; its fix (5.25) currently conflicts with the eval tool DeepEval (via `click`), so it's upgraded once DeepEval allows it. All three are re-checked whenever the lock changes.
 
 ## 🧪 Evaluation pipeline
 
