@@ -10,7 +10,7 @@ to be accumulated. Two things make that less trivial than it sounds:
     not a continuation - concatenating them shows the user two answers glued
     together. `langgraph_step` distinguishes the attempts.
 
-Shared by app.py and eval/run_eval.py so the UI and the measurements can never
+Shared by app.py and eval/common/pipeline.py so the UI and the measurements can never
 disagree about what the answer was.
 """
 

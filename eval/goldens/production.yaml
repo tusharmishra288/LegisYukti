@@ -1,0 +1,6 @@
+# Production failures captured automatically by eval/online/capture_failures.py.
+# Same schema as golden.yaml cases, plus:
+#   source: production | trace_url | failure_signal | captured_at
+#   label_status: auto_added -> draft (model-drafted expected Acts/key points) -> confirmed | dropped
+# Reference-free checks use every case; statute correctness/completeness only use `confirmed`.
+cases: []

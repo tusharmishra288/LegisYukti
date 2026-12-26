@@ -1,0 +1,72 @@
+name: Eval gate (PR)
+
+# Stage 4 release gate. Runs on every PR that touches the app or the evals; make it a
+# required status check on master (branch protection) so nothing merges - and
+# therefore nothing deploys - without passing.
+#   Stage 1: golden set vs index + keyword routing (no LLM)
+#   Stage 3: quick suite (~20 cases + safety) vs eval/baselines/baseline_quick.json
+# compare.py exit codes: 0 PASS, 1 FAIL (blocks), 2 REVIEW (warning, doesn't block)
+
+on:
+  pull_request:
+    branches: [master]
+    paths: ["src/**", "app.py", "eval/**", "pyproject.toml", "uv.lock"]
+  workflow_dispatch:
+
+concurrency:
+  group: eval-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QDRANT_URL: ${{ secrets.QDRANT_URL }}
+      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library' }}
+      MODEL_BIG: ${{ vars.MODEL_BIG }}
+      MODEL_SMALL: ${{ vars.MODEL_SMALL }}
+      MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
+      DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+      DEVICE_TYPE: cpu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install (app + eval group)
+        run: uv sync --group eval --frozen
+
+      - name: Stage 1 - golden set vs vector store
+        run: uv run python -m eval.core.validate_goldens --skip-pdf
+
+      - name: Stage 1 - keyword routing replay
+        run: uv run python -m eval.core.check_routing
+
+      - name: Stage 3 - quick suite
+        run: uv run python -m eval.application.suite --label pr --quick --sections retrieval generation e2e safety
+
+      - name: Compare with pinned quick baseline
+        run: |
+          if [ ! -f eval/baselines/baseline_quick.json ]; then
+            echo "::warning::No eval/baselines/baseline_quick.json pinned yet - skipping compare."; exit 0
+          fi
+          set +e
+          uv run python -m eval.application.compare eval/results/snapshot_pr.json \
+            --baseline eval/baselines/baseline_quick.json | tee compare.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          { echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" = "2" ]; then echo "::warning::REVIEW - a guardrail metric regressed; see the summary."; exit 0; fi
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results
+          path: eval/results/
+          retention-days: 14

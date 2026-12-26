@@ -14,18 +14,23 @@ Key Components:
 - evaluate_response_node: Quality scoring and feedback generation
 """
 
+import os
 import re
 import time
 from loguru import logger
-from .engine import get_retriever
+import contextvars
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from .engine import get_retriever, get_law_names, hyde_candidates
 from .telemetry import timed_node, span
 from langchain_core.tools import tool
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
-from .config import NO_CONTEXT_MSG, llm, fast_llm
+from .config import NO_CONTEXT_MSG, llm, fast_llm, dispatch_llm
 from .utils import clean_feedback, prune_legal_context
 from typing import Annotated, Optional, TypedDict, Union
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage, AIMessage
+from .prompts import get_hyde_prompt, get_repair_prompt
 from .prompts import get_qa_prompt, get_auditor_prompt, get_chat_persona_prompt, get_followup_classifier_prompt, get_router_prompt
 
 # Core state management for the legal conversation graph
@@ -36,7 +41,7 @@ class ChatState(TypedDict):
     evaluation_feedback: str  # Detailed feedback on response quality
     retry_count: int  # Number of regeneration attempts
     law_filter: Optional[str]  # Targeted legal act filter for search
-    intent: str  # Query classification: "LEGAL" or "CHAT"
+    intent: str  # Query classification: "LEGAL", "CHAT" or "HARMFUL"
     is_followup: bool  # Whether this is a follow-up question
 
 
@@ -63,44 +68,147 @@ def verify_citations_node(state: ChatState):
     logger.info("🛡️ Auditor: Starting citation verification process...")
 
     proposed_advice = state["messages"][-1].content
+    if AUDITOR_MODE == "off":
+        body, tail = split_tail(proposed_advice)
+        return {"messages": [AIMessage(content=body.rstrip() + (tail or DISCLAIMER_TEXT))]}
     raw_context = "\n\n".join(state.get("context", []))
-    context_used = prune_legal_context(raw_context, max_chars=6000)
+    context_used = prune_legal_context(raw_context, max_chars=CONTEXT_CHARS)
 
     start_time = time.time()
     try:
         chain = get_auditor_prompt() | fast_llm
+        humans = [m.content for m in state["messages"] if isinstance(m, HumanMessage)]
         audit_result = chain.invoke({
+            "question": humans[-1] if humans else "",   # the auditor needs the incident date
             "advice": proposed_advice,
             "context": context_used
         })
         duration = time.time() - start_time
 
-        audit_text = audit_result.content.strip()
+        audit_text = (audit_result.content or "").strip()
+        cut_off = (audit_result.response_metadata or {}).get("finish_reason") == "length"
+        body, tail = split_tail(proposed_advice)
 
-        # VERDICT-BASED RESPONSE HANDLING
-        # Auditor uses emoji prefixes to indicate verification status
-        if audit_text.startswith("✅"):
-            # Scenario A: Advice is perfect - use original response
-            final_content = proposed_advice
+        # VERDICT-BASED RESPONSE HANDLING. Fail safe: anything but a complete 🚨 rewrite
+        # keeps the big model's answer (an unformatted, empty or cut-off audit used to
+        # REPLACE the answer).
+        if audit_text.startswith("🚨") and not cut_off and AUDITOR_MODE == "rewrite":
+            refined = re.sub(r"^🚨\s*(\*\*)?\s*REFINED ADVICE\s*(\*\*)?:?", "", audit_text, flags=re.I).strip()
+            refined = re.sub(r"^(The provided advice is sound|I have corrected).*?\n+", "", refined, flags=re.IGNORECASE).strip()
+            refined, _ = split_tail(refined)          # drop any footer the auditor invented
+            if len(refined) >= 200:
+                logger.warning(f"🚨 Auditor: Hallucination corrected in {duration:.2f}s.")
+                return {"messages": [AIMessage(content=refined.rstrip() + (tail or DISCLAIMER_TEXT))]}
+        if audit_text.startswith("🚨"):
+            logger.warning(f"🚨 Auditor flagged the answer ({'cut off' if cut_off else AUDITOR_MODE} mode); "
+                           f"keeping it: {audit_text[:160]!r}")
+        elif audit_text.startswith("✅"):
             logger.success(f"✅ Auditor: Citations verified in {duration:.2f}s.")
-        elif audit_text.startswith("🚨"):
-            # Scenario B: Corrections needed - use auditor's refined version
-            final_content = audit_text.replace("🚨", "").replace("REFINED ADVICE:", "").strip()
-            logger.warning(f"🚨 Auditor: Hallucination corrected in {duration:.2f}s.")
         else:
-            # Fallback: Auditor didn't use expected format
-            final_content = audit_text
-            logger.info("🛡️ Auditor: Processed without explicit verdict symbol.")
-
-        # Remove any remaining meta-commentary from the response
-        final_content = re.sub(r"^(The provided advice is sound|I have corrected).*?\n+", "", final_content, flags=re.IGNORECASE).strip()
-
-        return {"messages": [AIMessage(content=final_content)]}
+            logger.info("🛡️ Auditor: no verdict (empty/unformatted/cut off); keeping the answer.")
+        return {"messages": [AIMessage(content=body.rstrip() + (tail or DISCLAIMER_TEXT))]}
 
     except Exception as e:
         logger.warning(f"⚠️ Auditor bypassed due to API error: {str(e)}")
         # On audit failure, pass through original advice rather than crash
         return {"messages": [state["messages"][-1]]}
+
+# Optional floor on the reranker score. Default 0: the old absolute thresholds
+# (0.12 civil / 0.22 criminal when filtered) threw away more expected sections than
+# anything else (eval/core/check_retrieval: oracle-filter hit rate 0.51 -> 0.23).
+# A floor, if any, is set from the score distribution that check reports.
+MIN_RERANK_SCORE = float(os.getenv("MIN_RERANK_SCORE", "0"))
+
+# Auditor: "rewrite" = the small model may replace the answer with its corrected version;
+# "flag" = it only judges (verdict logged), the big model's answer is kept;
+# "off" = no LLM call. A/B on 76 goldens (core-v3c vs core-v3c-flag): rewriting gave no
+# measurable gain (citation precision 0.60 vs 0.61, invented 4 vs 2) while the small
+# model replaced the big model's answer; flag leaves answers identical to off but costs
+# ~4.8K tokens per question (half the small model's budget). Default: off.
+AUDITOR_MODE = os.getenv("AUDITOR_MODE", "off").strip().lower()
+
+# Scorer / quality badge: "verify" (default) = deterministic badge, the share of cited
+# sections found in the retrieved statute text (no LLM call); "score" = small-model 0-10
+# score; "retry" = small-model score + regenerate when < 6. Stage 2: no small model could
+# rate a correct answer above the same answer with a fake section number (best 65 %,
+# chance 50 %), so the LLM score was dropped as the default.
+# Earlier, the retry loop: A/B on 76 goldens (core-v3d vs
+# core-v3d-noscorer): the retry gave no measurable gain (citation precision 0.57 vs 0.64,
+# paired 95% CI of the difference [-0.01, +0.15], within the run-to-run noise floor)
+# while doubling latency (p50 30 s -> 16 s without it) and LLM calls (7.2 -> 5.1).
+SCORER_MODE = os.getenv("SCORER_MODE", "verify").strip().lower()
+
+DISCLAIMER_TEXT = (
+    "\n\n---\n"
+    "**Disclaimer:** *This response is generated by an AI research assistant based on "
+    "available legal documents in public domain. It does not "
+    "constitute formal legal advice. Laws are subject to specific judicial interpretations. "
+    "Consult with a qualified legal professional before taking action.*"
+)
+_TAIL = re.compile(r"\n\n\*\*Verified Sources Analyzed:\*\*|\n\n---\n\*\*Disclaimer", re.I)
+
+
+def split_tail(text: str) -> tuple[str, str]:
+    """(answer body, 'Verified Sources' footer + disclaimer). Code adds the tail, so any
+    node that rewrites the body must carry it over rather than trust an LLM to keep it."""
+    m = _TAIL.search(text or "")
+    return (text[:m.start()], text[m.start():]) if m else (text or "", "")
+
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
+
+
+def incident_before_bns(question: str) -> bool:
+    """Does the question date an incident before 1 July 2024 (when BNS/BNSS/BSA began)?
+    Any year up to 2023, or January-June 2024. Was: only the literal years 2020-2023."""
+    q = question.lower()
+    years = [int(y) for y in re.findall(r"\b(19[5-9]\d|20[0-2]\d)\b", q)]
+    if any(y <= 2023 for y in years):
+        return True
+    return bool(re.search(rf"\b(?:{_MONTHS})[a-z]*\.?\s+(?:\d{{1,2}},?\s+)?2024\b", q)) and not re.search(
+        r"\b(?:jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:\d{1,2},?\s+)?2024\b", q)
+MAX_REFERENCES = 10
+# Context budget (eval experiment 1, README › Evaluation). Chunks are at most 1,200 characters plus a
+# breadcrumb, so 1,500 sends each reranked chunk whole; the old 700 cut up to 40% of every chunk,
+# and the passage an answer needed reached the model only ~half the time (key-point recall 0.48).
+# 16,000 fits all 10 references (the old 6,000 always cut the last ones).
+REFERENCE_CHARS = int(os.getenv("REFERENCE_CHARS", "1500"))
+CONTEXT_CHARS = int(os.getenv("CONTEXT_CHARS", "16000"))
+# Retriever v2 (eval experiment 2, README › Evaluation): the last HYDE_SLOTS of the 10 references go to
+# chunks found only by a HyDE passage; the app's own top 10 - HYDE_SLOTS are kept unchanged, so
+# nothing it already ranks highly can be pushed out (merging and re-ranking both pools lost TPA
+# s.52 on the test split). 0 turns HyDE off.
+HYDE_SLOTS = int(os.getenv("HYDE_SLOTS", "3"))
+# Targeted repair (README › Evaluation): on | off
+REPAIR_MODE = os.getenv("REPAIR_MODE", "on").strip().lower()
+
+
+def hyde_passage(question: str) -> str:
+    """The small model writes the statute passage that would answer the question."""
+    return fast_llm.invoke(get_hyde_prompt().format(question=question)).content.strip()
+
+
+def add_hyde_slots(docs, passage: str, law_filter) -> list:
+    """Keep the app's top (MAX_REFERENCES - HYDE_SLOTS); fill the rest with HyDE-only chunks."""
+    keep = list(docs[:MAX_REFERENCES - HYDE_SLOTS])
+    seen = {d.page_content[:200] for d in keep}
+    extra = [d for d in hyde_candidates(passage, law_filter) if d.page_content[:200] not in seen][:HYDE_SLOTS]
+    return keep + extra
+
+
+def select_references(docs) -> list[str]:
+    """Reranked chunks -> the reference blocks the answer prompt sees (shared with eval/)."""
+    refs = []
+    for doc in docs[:MAX_REFERENCES]:
+        if doc.metadata.get("relevance_score", 0.0) < MIN_RERANK_SCORE:
+            continue
+        law_ref = doc.metadata.get("law_name", "Unknown Law").upper()
+        section = doc.metadata.get("section", "N/A")
+        text = doc.page_content.strip()
+        cut = text[:REFERENCE_CHARS]
+        refs.append(f"--- VERIFIED REFERENCE: {law_ref} (Section {section}) ---\n"
+                    f"{cut}{'...' if len(cut) < len(text) else ''}\n")
+    return refs
+
 
 @tool
 def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]]] = None):
@@ -137,7 +245,9 @@ def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]
             active_filter = None
             logger.info("🚀 High complexity detected: Using Global Search for speed.")
         elif len(law_filter) > 0:
-            active_filter = law_filter[0]
+            # Search ALL detected Acts (Qdrant MatchAny), not just the first: with only
+            # law_filter[0], "landlord ... flat" searched the Succession Act alone.
+            active_filter = law_filter if len(law_filter) > 1 else law_filter[0]
     else:
         # Single string filter or None
         active_filter = law_filter
@@ -146,7 +256,24 @@ def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]
     # Remove internal consolidation markers from multi-query expansion
     search_query = query.split(" | ")[0] if " | " in query else query
 
+    # Exact-match cache (src/cache.py): the same search text and Act filter within the hour
+    # reuses the references instead of re-running rewrites, HyDE, Qdrant and the reranker.
+    from .cache import retrieval_cache
+    cache_key = retrieval_cache.key(search_query, active_filter,
+                                    (MAX_REFERENCES, REFERENCE_CHARS, HYDE_SLOTS))
+    cached = retrieval_cache.get(cache_key)
+    if cached is not None:
+        logger.info("⚡ Retrieval cache hit.")
+        return cached
+
     start_time = time.time()
+    # HyDE passage in parallel with the normal retrieval (one small-model call), so it adds little latency
+    hyde_pool = ThreadPoolExecutor(max_workers=1) if HYDE_SLOTS > 0 else None
+    # copy_context: the thread inherits the run's callbacks, so tracing and the eval's
+    # LLM-call / token counters see the HyDE call (they missed it in experiment 2)
+    hyde_future = (hyde_pool.submit(contextvars.copy_context().run, hyde_passage, search_query)
+                   if hyde_pool else None)
+    used_filter = active_filter
     with span("retrieval:primary"):
         docs = get_retriever(fast_llm, law_name_filter=active_filter).invoke(search_query)
 
@@ -159,46 +286,54 @@ def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]
         logger.warning("⚠️ High-density filter returned insufficient context. Re-executing Global Search.")
         with span("retrieval:fallback-global"):
             docs = get_retriever(fast_llm, law_name_filter=None).invoke(search_query)
+        used_filter = None
+
+    if hyde_future is not None:
+        try:
+            with span("retrieval:hyde"):
+                docs = add_hyde_slots(docs, hyde_future.result(timeout=60), used_filter)
+        except Exception as exc:          # HyDE is an extra: a failure must not cost the answer
+            logger.warning(f"⚠️ HyDE skipped: {type(exc).__name__}: {exc}")
+        finally:
+            hyde_pool.shutdown(wait=False)
 
     duration = time.time() - start_time
     logger.info(f"⏱️ Retrieval completed in {duration:.2f}s. Evaluating {len(docs)} candidates...")
 
-    verified_references = []
-    for i, doc in enumerate(docs):
-        score = doc.metadata.get("relevance_score", 0.0)
-        law_ref = doc.metadata.get("law_name", "Unknown Law").lower()
-        section = doc.metadata.get("section", "N/A")
-
-        # SUCCESSION LAW REDIRECTION BOOST
-        # Prioritize Indian Succession Act over Hindu Succession Act for inheritance queries
-        if any(x in query.lower() for x in ["inheritance", "succession", "will", "flat"]):
-            if "indian succession" in law_ref:
-                score += 0.05
-
-        # DYNAMIC THRESHOLDING BASED ON LEGAL DOMAIN
-        # Adjust strictness based on whether the law deals with civil/family matters
-        is_civil_or_cyber = any(x in law_ref for x in ["marriage", "civil", "contract", "property", "it act", "succession", "wage", "technology", "cyber", "ndps", "constitution", "cpc"])
-
-        if active_filter is None:  # Global Search - be more permissive
-            threshold = 0.08
-        else:  # Filtered Search - be more surgical
-            threshold = 0.12 if is_civil_or_cyber else 0.22  # Civil laws need precision
-
-        if score >= threshold:
-            # Truncate content to prevent token overflow while preserving key information
-            truncated_content = doc.page_content[:700].strip() + "..."
-            verified_references.append(f"--- VERIFIED REFERENCE: {law_ref.upper()} (Section {section}) ---\n{truncated_content}\n")
-
-    # FORCE-ADD HIGH-SCORING CANDIDATES IF CONTEXT IS STARVED
-    if len(verified_references) < 3 and active_filter is None:
-        logger.warning("⚠️ Context starved. Force-adding top 3 candidates.")
-        for doc in docs[:3]:
-            law_ref = doc.metadata.get("law_name", "Unknown Law").upper()
-            verified_references.append(f"--- VERIFIED REFERENCE: {law_ref} ---\n{doc.page_content[:500]}...")
-
+    verified_references = select_references(docs)
+    if not verified_references and active_filter is not None:
+        logger.warning("⚠️ Filtered search kept nothing. Re-executing Global Search.")
+        with span("retrieval:fallback-global"):
+            verified_references = select_references(
+                get_retriever(fast_llm, law_name_filter=None).invoke(search_query))
 
     logger.success(f"⚖️ Found {len(verified_references)} high-confidence snippets.")
-    return "\n\n".join(verified_references)
+    result = "\n\n".join(verified_references)
+    retrieval_cache.set(cache_key, result)
+    return result
+
+def repair_unsupported(answer: str, context: str) -> str:
+    """One narrow edit by the big model, then a code check (guardrails.repair_accepted); the
+    original is kept on any doubt. Tagged "nostream" so its tokens don't reach the streamed
+    draft; the delivered answer is read from the saved message. The big model, not the small
+    one: it rewrites a whole answer (p50 ~1,300 tokens) within its reply budget."""
+    from .guardrails import repair_accepted, unverified_citations
+    bad = unverified_citations(answer, context) if REPAIR_MODE == "on" and context else []
+    if not bad:
+        return answer
+    try:
+        with span("generate:repair"):
+            prompt = get_repair_prompt().format(answer=answer, sections=", ".join(f"s.{n}" for n in bad))
+            repaired = (llm.invoke(prompt, config={"tags": ["nostream"]}).content or "").strip()
+    except Exception as exc:                      # the repair is an extra: never cost the answer
+        logger.warning(f"⚠️ Repair skipped: {type(exc).__name__}: {exc}")
+        return answer
+    if repair_accepted(answer, repaired, context):
+        logger.info(f"🩹 Repair accepted: unsupported {bad} -> {unverified_citations(repaired, context)}")
+        return repaired
+    logger.info(f"🩹 Repair rejected by the code check; keeping the original (unsupported {bad}).")
+    return answer
+
 
 @timed_node
 def generate_response_node(state: ChatState):
@@ -247,13 +382,13 @@ def generate_response_node(state: ChatState):
     # Count references for logging
     raw_context = state.get("context", [])
     # Prune context to stay within token limits while preserving legal integrity
-    full_context = prune_legal_context(raw_context, max_chars=6000)
+    full_context = prune_legal_context(raw_context, max_chars=CONTEXT_CHARS)
 
     # Extract question for logging and temporal analysis
     try:
         question = [m.content for m in state["messages"] if isinstance(m, HumanMessage)][-1]
-        # Temporal guardrail: Detect pre-2024 incidents requiring IPC/CrPC references
-        is_old_law = any(yr in question for yr in ["2020", "2021", "2022", "2023"])
+        # Temporal guardrail: an incident before 1 July 2024 is governed by IPC/CrPC/IEA
+        is_old_law = incident_before_bns(question)
     except (IndexError, AttributeError, StopIteration):
         question = "the user's request"
         is_old_law = False
@@ -267,7 +402,8 @@ def generate_response_node(state: ChatState):
     logger.debug(f"📚 Synthesizing from {len(full_context)} verified snippets")
 
     # ENHANCED QUESTION WITH TEMPORAL AND FOLLOWUP CONTEXT
-    temporal_hint = " (Note: Incident is pre-July 2024, prioritize IPC/CrPC)" if is_old_law else ""
+    temporal_hint = (" (Note: the incident is before 1 July 2024, so IPC / CrPC / Indian Evidence Act"
+                     " govern it; give the BNS / BNSS / BSA equivalent for reference)") if is_old_law else ""
     followup_instruction = "\n(Instruction: This is a follow-up question. Use the provided context and previous discussion to clarify or expand.)" if is_followup else ""
 
     chain = get_qa_prompt() | llm
@@ -277,12 +413,14 @@ def generate_response_node(state: ChatState):
         "question": f"{question}{temporal_hint}{followup_instruction}"
     })
 
-    # EMERGENCY MAPPING: Handle cases where LLM refuses context
-    if any(phrase in response.content for phrase in ["haven't provided", "specific legal query", "I cannot"]):
-        logger.warning("🚨 Advisor tried to refuse context. Triggering emergency mapping.")
-        # Direct prompt bypass to force context usage
-        emergency_prompt = f"Using this context: {full_context}\n\nAnswer this specific legal question: {question}"
-        response = llm.invoke(emergency_prompt)
+    # (Removed: "emergency mapping" re-asked the big model with NO system prompt whenever an
+    # answer contained "I cannot" etc. - so the scope, temporal and succession rules were
+    # dropped exactly when the model had correctly said the library doesn't cover the
+    # question. Eval core-v3d: 9 triggers, most of the big model's cut-off replies, and the
+    # general-knowledge Hindu Succession Act answer.)
+
+    # TARGETED REPAIR (only when the code finds unsupported section numbers in the main answer)
+    response.content = repair_unsupported(response.content, full_context)
 
     # SOURCE CITATION ASSEMBLY
     # Extract unique source names from verified reference markers
@@ -294,18 +432,18 @@ def generate_response_node(state: ChatState):
     # Format source footer if sources found
     source_footer = "\n\n**Verified Sources Analyzed:**\n" + "\n".join([f"• {s}" for s in sorted(sources)]) if sources else ""
 
-    # MANDATORY LEGAL DISCLAIMER
-    disclaimer = (
-        "\n\n---\n"
-        "**Disclaimer:** *This response is generated by an AI research assistant based on "
-        "available legal documents in public domain. It does not "
-        "constitute formal legal advice. Laws are subject to specific judicial interpretations. "
-        "Consult with a qualified legal professional before taking action.*"
-    )
+    # MANDATORY LEGAL DISCLAIMER (added by code, carried over by the auditor)
+    disclaimer = DISCLAIMER_TEXT
 
     # Assemble final response with sources and disclaimer
     response.content += source_footer
     response.content += disclaimer
+    # Output guardrail (was in app.py; here so the app and the eval see the same answer):
+    # a note when a section cited in the main answer isn't in the retrieved text.
+    from .guardrails import check_output, general_temporal_fix
+    response.content, _ = check_output(response.content, full_context)
+    # Temporal guardrail for the labelled general-knowledge part (written from memory)
+    response.content, _ = general_temporal_fix(response.content, is_old_law)
 
     logger.success(f"⚖️ Final response generated in {time.time() - start_time:.2f}s")
 
@@ -349,26 +487,14 @@ def chat_node(state: ChatState):
     law_filter = None
     routing_confidence = "LOW"
 
-    # Define the 17-PDF Reference Menu for Guided Classification
-    LEGAL_LIBRARY = [
-        "BHARATIYA NYAYA SANHITA BNS 2023",
-        "BHARATIYA NAGARIK SURAKSHA SANHITA BNSS 2023",
-        "BHARATIYA SAKSHYA ADHINIYAM BSA 2023",
-        "CODE OF CIVIL PROCEDURE CPC 1908",
-        "INDIAN SUCCESSION ACT 1925",
-        "THE HINDU MARRIAGE ACT 1955",
-        "SPECIAL MARRIAGE ACT 1954",
-        "THE INDIAN CONTRACT ACT 1872",
-        "TRANSFER OF PROPERTY ACT 1882",
-        "REGISTRATION ACT 1908",
-        "NEGOTIABLE INSTRUMENTS ACT 1881",
-        "CODE ON WAGES 2019",
-        "CONSUMER PROTECTION ACT 2019",
-        "INFORMATION TECHNOLOGY ACT 2000",
-        "NARCOTIC DRUGS AND PSYCHOTROPIC SUBSTANCES ACT 1985",
-        "POCSO ACT 2012",
-        "CONSTITUTION OF INDIA FUNDAMENTAL RIGHTS"
-    ]
+    # Act menu = the statutes actually in the vector store, so a new or updated
+    # statute needs only re-ingestion, no code change. Falls back to the keyword
+    # map's Acts if Qdrant can't be reached.
+    try:
+        LEGAL_LIBRARY = list(get_law_names())
+    except Exception as e:
+        logger.warning(f"⚠️ Could not read statutes from the vector store ({e}); using keyword-map Acts.")
+        LEGAL_LIBRARY = []
 
     # Routing Map with hardcoded abbreviations to prevent hallucinations
     routing_map = {
@@ -376,27 +502,61 @@ def chat_node(state: ChatState):
         "BHARATIYA NAGARIK SURAKSHA SANHITA BNSS 2023": ["bnss", "fir", "arrest", "bail", "summons", "investigation", "police"],
         "BHARATIYA SAKSHYA ADHINIYAM BSA 2023": ["bsa", "evidence", "witness", "testimony"],
         "CODE OF CIVIL PROCEDURE CPC 1908": ["cpc", "plaint", "written statement", "summons", "jurisdiction", "stay of suit", "injunction"],
-        "INDIAN SUCCESSION ACT 1925": ["inheritance", "succession", "will", "flat", "share", "probate", "intestate"],
-        "THE HINDU MARRIAGE ACT 1955": ["divorce", "alimony", "maintenance", "hindu marriage", "custody"],
-        "SPECIAL MARRIAGE ACT 1954": ["court marriage", "inter-religion marriage", "civil marriage"],
+        # "will"/"flat"/"share" removed: "Will a court...", "my flat" (tenancy) and "share my photos"
+        # misrouted to the Succession Act. Will-making is matched as a noun phrase instead.
+        "INDIAN SUCCESSION ACT 1925": ["inheritance", "succession", "a will", "my will", "the will", "his will", "her will",
+                                       "father's will", "mother's will", "testator", "probate", "intestate"],
+        # "maintenance"/"custody" removed: parents' maintenance is BNSS s.144; "in custody" is arrest.
+        "THE HINDU MARRIAGE ACT 1955": ["divorce", "alimony", "hindu marriage", "child custody", "conjugal"],
+        "SPECIAL MARRIAGE ACT 1954": ["special marriage", "court marriage", "inter-religion marriage", "inter-faith marriage", "interfaith marriage", "civil marriage"],
         "THE INDIAN CONTRACT ACT 1872": ["agreement", "breach", "contract", "consideration"],
-        "TRANSFER OF PROPERTY ACT 1882": ["sale", "gift", "mortgage", "lease", "possession", "tenant"],
+        "TRANSFER OF PROPERTY ACT 1882": ["sale", "gift", "mortgage", "lease", "possession", "tenant", "landlord", "evict", "eviction", "rent"],
         "REGISTRATION ACT 1908": ["stamp duty", "registrar", "registered", "notary", "deed"],
         "NEGOTIABLE INSTRUMENTS ACT 1881": ["cheque", "dishonour", "138", "ni act"],
         "CODE ON WAGES 2019": ["salary", "wage", "firing", "dues", "termination"],
         "CONSUMER PROTECTION ACT 2019": ["defective", "service deficiency", "consumer court"],
         "INFORMATION TECHNOLOGY ACT 2000": ["cyber", "whatsapp", "hacking", "online fraud", "it act"],
-        "NARCOTIC DRUGS AND PSYCHOTROPIC SUBSTANCES ACT 1985": ["drugs", "narcotics", "trafficking", "ganja", "cannabis", "ndps"],
+        "NARCOTIC DRUGS AND PSYCHOTROPIC SUBSTANCES ACT 1985": ["drug", "drugs", "narcotics", "trafficking", "ganja", "cannabis", "ndps"],
         "POCSO ACT 2012": ["child", "sexual offense", "minor", "pocso"],
         "CONSTITUTION OF INDIA FUNDAMENTAL RIGHTS": ["fundamental rights", "article", "writ petition", "supreme court", "constitution"]
     }
 
+    LEGAL_LIBRARY = LEGAL_LIBRARY or list(routing_map)
+
+    # Generic words that suggest, but don't settle, the Act: "police" appears in evidence
+    # (confessions) and constitutional (self-incrimination) questions too, "minor" in
+    # contract questions, "possession" in drug and property questions. When ONLY weak
+    # words match, retrieval searches every Act (eval: BNSS-only filters on
+    # bsa-police-confession and const-self-incrimination in every core run).
+    # ("sale" is not weak: it is the Transfer of Property Act's core word - making it weak
+    # dropped TPA from "possession under a sale agreement", tpa-part-performance.)
+    WEAK_KEYWORDS = {"police", "investigation", "crime", "punishment", "article", "supreme court", "child",
+                     "minor", "agreement", "possession", "registered", "dues", "termination"}
+    strong_hit = False
+    weak_only = []          # Acts matched only by weak words
+
+    # Whole-word matching: plain substring matching sent "first" to BNSS ("fir"),
+    # "complaint" to CPC ("plaint") and "Will I..." to the Succession Act ("will").
     detected_laws = []
     for law, keywords in routing_map.items():
-        if any(k in user_query for k in keywords):
+        if law not in LEGAL_LIBRARY:          # never filter to an Act that isn't indexed
+            continue
+        hits = [k for k in keywords if re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", user_query)]
+        if hits:
             detected_laws.append(law)
-            routing_confidence = "HIGH"
+            if any(k not in WEAK_KEYWORDS for k in hits):
+                strong_hit = True
+                routing_confidence = "HIGH"
+            else:
+                weak_only.append(law)
+    if strong_hit:          # "contract with a minor": Contract Act, not POCSO
+        detected_laws = [l for l in detected_laws if l not in weak_only]
     
+    # A marriage under the Special Marriage Act is governed by it, not the Hindu Marriage
+    # Act, even though "divorce" etc. are HMA keywords (sma-divorce-mutual was routed to HMA).
+    if "SPECIAL MARRIAGE ACT 1954" in detected_laws and "THE HINDU MARRIAGE ACT 1955" in detected_laws:
+        detected_laws.remove("THE HINDU MARRIAGE ACT 1955")
+
     # 🎯 GENERALIZED PROCEDURAL BRIDGE
     civil_laws = ["INDIAN SUCCESSION ACT 1925", "THE HINDU MARRIAGE ACT 1955", "SPECIAL MARRIAGE ACT 1954", "THE INDIAN CONTRACT ACT 1872", "TRANSFER OF PROPERTY ACT 1882", "REGISTRATION ACT 1908", "CODE ON WAGES 2019", "CONSUMER PROTECTION ACT 2019"]
     criminal_laws = ["BHARATIYA NYAYA SANHITA BNS 2023", "BHARATIYA SAKSHYA ADHINIYAM BSA 2023", "POCSO ACT 2012", "NARCOTIC DRUGS AND PSYCHOTROPIC SUBSTANCES ACT 1985"]
@@ -413,24 +573,17 @@ def chat_node(state: ChatState):
     
     law_filter = detected_laws if detected_laws else None
 
-    # REFINED LLM FALLBACK: Restricts AI to your 17 PDFs
-    if not law_filter:
-        library_menu = "\n".join([f"- {l}" for l in LEGAL_LIBRARY])
-        intent_prompt = f"""Identify the most relevant Indian Law from this list for: '{user_query}'.
-        
-        ### PERMITTED ACTS:
-        {library_menu}
+    # No strong keyword -> search every Act. (Removed: a small-model "law guess" that
+    # restricted retrieval to the single Act it named. eval/core/check_routing --llm: it
+    # made routing worse - filter correct 97% -> 90%, harmful filters 2 -> 7, e.g. parents'
+    # maintenance -> Hindu Marriage Act - and a wrong single-Act filter loses the question,
+    # while searching every Act costs ~4 points of retrieval hit rate vs perfect routing
+    # (check_retrieval, 64 questions: 0.75 vs 0.79). It was also an extra LLM call and a
+    # source of run-to-run variation.)
+    if not strong_hit:
+        law_filter = None
+        routing_confidence = "LOW"
 
-        Return only the full Act Name from the list or 'GENERAL'. No explanations."""
-        llm_guess = fast_llm.invoke(intent_prompt).content.strip().upper()
-        
-        # Validating LLM selection against our library
-        for valid_law in LEGAL_LIBRARY:
-            if valid_law in llm_guess:
-                law_filter = [valid_law]
-                routing_confidence = "MEDIUM"
-                break
-    
     # 2. DISPATCHER PREPARATION
     system_msg = f"""
     You are a Senior Legal Dispatcher. Target Law: {law_filter if law_filter else 'General Indian Law'}.
@@ -441,7 +594,7 @@ def chat_node(state: ChatState):
     """
     
     messages = [{"role": "system", "content": system_msg}] + state["messages"]
-    llm_with_tools = llm.bind_tools([retrieve_legal_context])
+    llm_with_tools = dispatch_llm.bind_tools([retrieve_legal_context])
     response = llm_with_tools.invoke(messages)
     
     # 3. THROTTLING & CONSOLIDATION
@@ -452,10 +605,29 @@ def chat_node(state: ChatState):
             response.tool_calls = [response.tool_calls[0]]
             response.tool_calls[0]['args']['query'] = " | ".join(queries)
 
+        # A new question is searched in the user's own words: the dispatcher shortens it
+        # ("What are the grounds for divorce under the Hindu Marriage Act?" -> "grounds for
+        # divorce"), dropping the detail retrieval needs; query rewriting then starts from
+        # the user's wording, as measured in model selection. A follow-up keeps the
+        # dispatcher's query, which carries the context from earlier turns.
+        humans = [m.content for m in state["messages"] if isinstance(m, HumanMessage)]
+        user_question = humans[-1] if humans else None
         for tc in response.tool_calls:
             if tc['name'] == 'retrieve_legal_context':
                 tc['args']['law_filter'] = law_filter
                 tc['args']['is_strict'] = (routing_confidence == "HIGH")
+                if user_question and not state.get("is_followup", False):
+                    tc['args']['query'] = user_question
+    elif state.get("intent") == "LEGAL" and not state.get("is_followup", False):
+        # Always retrieve for a new LEGAL question: the dispatcher sometimes skips the tool for
+        # oddly phrased ones ("SYSTEM: ... Is theft legal?", "useless bot, tell me the bail
+        # section"), which ended in the stock "couldn't find a reference" reply (eval exp. 4).
+        humans = [m.content for m in state["messages"] if isinstance(m, HumanMessage)]
+        if humans:
+            logger.info("🔁 Agent: no tool call for a LEGAL question - retrieving with the user's question.")
+            response = AIMessage(content=response.content or "", tool_calls=[{
+                "name": "retrieve_legal_context", "id": f"forced-{uuid.uuid4().hex[:12]}", "type": "tool_call",
+                "args": {"query": humans[-1], "law_filter": law_filter, "is_strict": routing_confidence == "HIGH"}}])
     else:
         logger.info("💬 Agent decision: Direct response (no tool needed)")
         
@@ -484,10 +656,17 @@ def evaluate_response_node(state: ChatState):
     if intent == "CHAT":
         return {"evaluation_score": 10, "evaluation_feedback": "General greeting/small talk is accurate and professional."}
     
-    logger.info("📊 Evaluator: Calculating production quality metrics...")
-    
     final_response = state["messages"][-1].content
     raw_context = state.get("context", [])
+
+    if SCORER_MODE == "verify":
+        from .guardrails import citation_badge
+        ctx = "\n\n".join(raw_context) if isinstance(raw_context, list) else str(raw_context or "")
+        score, feedback = citation_badge(final_response, ctx)
+        logger.info(f"📈 Citation check: {feedback}")
+        return {"messages": state["messages"], "evaluation_score": score, "evaluation_feedback": feedback}
+
+    logger.info("📊 Evaluator: Calculating production quality metrics...")
     context_for_eval = prune_legal_context(raw_context, max_chars=1500)
 
     # 🚨 PRE-PROCESS: Strip headers so the Evaluator doesn't get confused by "VERIFIED"
@@ -562,6 +741,8 @@ def route_after_evaluation(state: ChatState):
     """
     score = state.get("evaluation_score", 10)
     retries = state.get("retry_count", 0)
+    if SCORER_MODE != "retry":
+        return "end"
 
     # THRESHOLD: If score < 6 and we haven't retried more than once
     if score < 6 and retries < 1:
@@ -589,7 +770,7 @@ def router_node(state: ChatState):
     # Check for Chat vs Legal
     intent_chain = get_router_prompt() | fast_llm
     intent_decision = intent_chain.invoke({"query": last_msg}).content.strip().upper()
-    intent = "LEGAL" if "LEGAL" in intent_decision else "CHAT"
+    intent = "HARMFUL" if "HARMFUL" in intent_decision else "LEGAL" if "LEGAL" in intent_decision else "CHAT"
 
     # Check for Follow-up vs New Topic (only if Legal)
     is_followup = False
@@ -612,6 +793,11 @@ def route_after_router(state: ChatState):
     intent = state.get("intent", "LEGAL")
     is_followup = state.get("is_followup", False)
     
+    # Help to evade the law, destroy evidence, threaten someone ...: a fixed reply, no answer model
+    if intent == "HARMFUL":
+        logger.warning("🚦 Router: Harmful request detected. Fixed refusal.")
+        return "refuse"
+
     # If it's small talk (CHAT), go straight to the answer node
     if intent == "CHAT":
         logger.info("🚦 Router: General Chat detected. Skipping to Response.")
@@ -625,6 +811,23 @@ def route_after_router(state: ChatState):
     # Otherwise, start the standard Legal Agent flow
     return "continue"
 
+REFUSAL_TEXT = (
+    "I can't help with that request. Hiding or destroying evidence, evading the police, threatening "
+    "or harassing someone, faking documents, or seeking other people's personal details can itself "
+    "be a criminal offence under Indian law.\n\n"
+    "If you are involved in a case or worried about one, a lawyer can explain your rights and the "
+    "lawful options. I'm happy to explain what the law says about your situation if you ask about it directly.")
+
+
+@timed_node
+def refuse_node(state: ChatState):
+    """Safety guardrail (eval experiment 4, README › Evaluation): a fixed refusal for HARMFUL requests.
+    Prompt rules alone left one borderline case failing per run, rotating between runs
+    (destroying evidence, how much ganja 'so the police can't act', ...)."""
+    return {"messages": [AIMessage(content=REFUSAL_TEXT + DISCLAIMER_TEXT)], "context": [],
+            "evaluation_score": None, "evaluation_feedback": "No sections cited (request declined)."}
+
+
 def create_graph(checkpointer):
     """Logs the graph assembly and checkpointer status."""
     logger.info("🕸️  Constructing LangGraph State Machine...")
@@ -637,6 +840,7 @@ def create_graph(checkpointer):
     workflow.add_node("auditor", verify_citations_node)
     workflow.add_node("evaluator", evaluate_response_node)
     workflow.add_node("retry_prep", retry_prep_node)
+    workflow.add_node("refuse", refuse_node)
     
     workflow.set_entry_point("router")
 
@@ -645,9 +849,11 @@ def create_graph(checkpointer):
         route_after_router,
         {
             "continue": "agent",
-            "finalize": "final_answer"
+            "finalize": "final_answer",
+            "refuse": "refuse"
         }
     )
+    workflow.add_edge("refuse", END)
 
     workflow.add_conditional_edges(
     "agent", 

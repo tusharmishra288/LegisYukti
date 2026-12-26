@@ -16,7 +16,6 @@ langchain-experimental
 langchain-docling
 langchain-classic
 langchain-huggingface
-langchain-groq
 langchain-qdrant
 langgraph
 langgraph-checkpoint-postgres

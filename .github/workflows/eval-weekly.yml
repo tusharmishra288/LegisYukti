@@ -1,0 +1,60 @@
+name: Eval full suite (weekly)
+
+# The full Stage 3 suite against the pinned baseline. Weekly (not nightly) to stay
+# inside free-tier LLM quotas; run it by hand before a release.
+
+on:
+  schedule:
+    - cron: '23 21 * * 6'     # Sun 02:53 IST
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      QDRANT_URL: ${{ secrets.QDRANT_URL }}
+      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+      QDRANT_COLLECTION: ${{ vars.QDRANT_COLLECTION || 'indian_legal_library' }}
+      MODEL_BIG: ${{ vars.MODEL_BIG }}
+      MODEL_SMALL: ${{ vars.MODEL_SMALL }}
+      MODEL_JUDGE: ${{ vars.MODEL_JUDGE }}
+      DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+      DEVICE_TYPE: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --group eval --frozen
+      - run: uv run python -m eval.application.suite --label weekly
+      - name: Compare
+        id: compare
+        run: |
+          set +e
+          uv run python -m eval.application.compare eval/results/snapshot_weekly.json | tee compare.txt
+          code=${PIPESTATUS[0]}
+          { echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $([ "$code" = "1" ] && echo 1 || echo 0)
+      - name: Open an issue on FAIL
+        if: failure() && steps.compare.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "Weekly eval FAIL ($(date -u +%F))" --body-file compare.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekly-eval
+          path: eval/results/
+          retention-days: 30
+      - name: Keep this schedule from being auto-disabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/eval-weekly.yml/enable" || true
