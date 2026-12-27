@@ -62,6 +62,11 @@ def main() -> int:
     cross_host = hosts[0] != hosts[1]
     if cross_host:
         print(f"  host: {hosts[0]} -> {hosts[1]}: latency is shown but not judged (different machine and network)")
+    data = [k for k in ("golden", "safety", "production")
+            if base["metadata"].get(k) and cand["metadata"].get(k) and base["metadata"][k] != cand["metadata"][k]]
+    if data:
+        print(f"  WARNING: the test set changed ({', '.join(data)}); averages aren't like for like. "
+              "Re-pin the baselines on the new test set (suite --baseline, and --quick --baseline).")
     if (base["metadata"].get("nr_definition") or 1) != (cand["metadata"].get("nr_definition") or 1):
         print("  WARNING: negative rejection is defined differently in the two runs; compare against a "
               "baseline re-scored with eval.application.rescore_nr")

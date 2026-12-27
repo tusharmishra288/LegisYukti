@@ -311,6 +311,7 @@ def metadata(label, ablation, sections):
             "model_big": os.getenv("MODEL_BIG", "default"), "model_small": os.getenv("MODEL_SMALL", "default"),
             "model_judge": os.getenv("MODEL_JUDGE"), "collection": (os.getenv("QDRANT_COLLECTION") or "").strip() or "indian_legal_library_v3",
             "golden": G.file_hash("golden.yaml"), "safety": G.file_hash("safety.yaml"),
+            "production": G.file_hash("production.yaml"),   # captured production cases join the suite
             "ablation": ablation, "sections": sections,
             "reference_chars": __import__("src.agent", fromlist=["x"]).REFERENCE_CHARS,
             "context_chars": __import__("src.agent", fromlist=["x"]).CONTEXT_CHARS,

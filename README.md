@@ -358,7 +358,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 **In production:**
 - LangSmith traces are PII-masked and tagged with the model IDs, prompt hash and release version.
 - 👍/👎 feedback and Regenerate clicks are attached to the trace.
-- Every captured failure is regression-tested from the next run.
+- Every captured failure is regression-tested from the next run. The capture PR changes only test data, so the PR gate just checks that the file parses; after merging, the baselines are re-pinned on the larger test set (`compare` warns whenever the test set differs between two snapshots).
 - Its expected answer is drafted by a strong model but must be confirmed by a person, because a model guess must never become ground truth.
 
 </details>
@@ -369,7 +369,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 - **The eval set is small:** 76 questions, 13 held out, 30 safety cases. A difference of about 3 answers is the smallest that's meaningful. Production capture grows the set over time.
 - **Retrieval is now the main limit, not the model.** About 1 question in 6 still misses its governing section end to end (retrieved 0.83), for example eviction notice under TPA s.106.
 - **Negative rejection isn't 0 (17 / 64).** Every remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
-- **Latency:** p95 is about 12–14 s, from two model calls plus the repair edit on flagged answers. That's well inside the 45 s SLO, but not instant.
+- **Latency:** in eval (a laptop) p95 is about 12–14 s. On the free Hugging Face CPU the live app takes about **15–30 s per answer**, almost all of it reranking the merged search results on a small CPU (seen in the first production traces). That's inside the 45 s SLO but slow; capping the rerank pool is the next experiment, judged on the Space's own hardware.
 
 ### Run it yourself
 
