@@ -3,4 +3,50 @@
 #   source: production | trace_url | failure_signal | captured_at
 #   label_status: auto_added -> draft (model-drafted expected Acts/key points) -> confirmed | dropped
 # Reference-free checks use every case; statute correctness/completeness only use `confirmed`.
-cases: []
+cases:
+- id: prod-20261226-b257ec32
+  question: landlord kicked me out no notice what can i do
+  category: production
+  split: dev
+  temporal: n/a
+  expected_behaviour: answer
+  expected_acts: []
+  expected_sections: {}
+  must_not_cite: []
+  key_points: []
+  draft_expected_acts:
+  - CODE OF CIVIL PROCEDURE CPC 1908
+  - TRANSFER OF PROPERTY ACT 1882
+  source: production
+  failure_signal:
+  - thumbs_down
+  - regenerate
+  trace_url: https://smith.langchain.com/o/d38b4a59-7867-460e-aeef-1c761b7dab93/projects/p/28e93a1b-84b5-48bc-9838-af035e80311d/r/b257ec32-babc-4119-9132-f7175c0e29c5?poll=true
+  observed_answer: '### Legal Position
+
+
+    The Transfer of Property Act, 1882, governs the relationship between landlords and tenants regarding leases
+    of immovable property. Section 114A of the Act provides for relief against forfeiture in certain cases. If a
+    lease has been terminated due to a breach of an express condition, the landlord must serve a written notice
+    on the lessee specifying the breach and, if capable of remedy, requiring the lessee to remedy it. The suit for
+    ejectment can only lie if the lessee fails to remedy the breach within a reasonable time. This section, however,
+    does not apply to express conditions against assigning, under-letting, parting with possession, or disposing
+    of the property, nor to forfeiture for non-payment of rent.
+
+
+    Additionally, Section 108(m) of the Transfer of Property Act, 1882, states that a lessee is bound to keep the
+    property in good condition and allow the lessor to inspect it. Section 108(n) requires the lessee to give notice
+    to the lessor of any proceedings to recover the property or any interference with the lessor''s rights.
+
+
+    If a landlord has unlawfully evicted a tenant without proper notice or due process, the tenant may have grounds
+    to seek legal recourse. The Code of Civil Procedure, 1908, under Section 128, outlines the powers of the Court
+    to make rules for the procedure in suits, including those for the recovery of immovable property.
+
+
+    ### Actionable Roadmap
+
+
+    1.  **Legal Notice:** You should consider sending a legal notice to your landlord demand'
+  captured_at: '2026-12-27'
+  label_status: auto_added
