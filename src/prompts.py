@@ -218,19 +218,25 @@ def get_repair_prompt() -> str:
     the main answer that are not in the retrieved statute text. A narrow edit, not a review:
     the model may only remove those numbers, move those statements under the labelled heading
     or delete them. The code then re-checks the result and keeps the original if it fails.
+    v3: whole sentences only (v2 left "fall under ." behind and copied the sentence, number and
+    all, into the labelled part), and <answer> tags instead of an "ANSWER:" label the model
+    sometimes echoed into the delivered answer.
     Format with answer=..., sections=..."""
     return (
         "Below is a legal answer. These section numbers are cited in it but are NOT in the statute "
         "text the answer was based on: {sections}.\n\n"
-        "Rewrite the answer with this one change: for every statement that cites one of those "
-        "sections, remove the section number, and either move the statement (without the number) "
-        "into a final section headed exactly\n"
+        "Rewrite the answer with this one change, for every sentence that cites one of those sections:\n"
+        "- if the sentence is still useful without the number, rewrite it as a complete sentence with "
+        "no section number (for example \"wills that fall under Section 57 of the Act\" becomes "
+        "\"certain wills\"), and keep it where it is or move it into a final section headed exactly\n"
         "### ⚠️ Beyond the retrieved text (general knowledge, not verified)\n"
-        "(add the heading at the end if it is not there yet; keep only one), or delete the statement "
-        "if nothing useful is left. Change nothing else: keep every other sentence, heading, section "
-        "number and the formatting exactly as they are. Do not add facts, Acts or section numbers. "
-        "Reply with the full rewritten answer only.\n\n"
-        "ANSWER:\n{answer}")
+        "(add the heading at the end if it is not there yet; keep only one);\n"
+        "- otherwise delete the whole sentence.\n"
+        "Never leave a gap where a number was, and never keep the sentence in two places. The flagged "
+        "numbers must not appear anywhere in your reply. Change nothing else: keep every other sentence, "
+        "heading, section number and the formatting exactly as they are. Do not add facts, Acts or "
+        "section numbers. Reply with the rewritten answer only, without the <answer> tags or any label.\n\n"
+        "<answer>\n{answer}\n</answer>")
 
 
 def mqr_prompt():

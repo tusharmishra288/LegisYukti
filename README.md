@@ -162,20 +162,22 @@ LegisYukti answers questions about Indian law, where a plausible answer under th
 
 ### Results at a glance
 
-**What a user gets now vs the start of application evaluation.** "Start" is the first stable baseline (1 Dec 2026). "Now" is the pinned release baseline (`repair-v2`, 26 Dec 2026). The data is 76 golden questions and 30 safety cases, and every judged metric uses a calibrated judge.
+**What a user gets now vs the start of application evaluation.** "Start" is the first stable baseline (1 Dec 2026). "Now" is the current pinned baseline (`repair-v3`, 28 Dec 2026; release v1.0.1 was `repair-v2`). The data is 76 golden questions and 30 safety cases, and every judged metric uses a calibrated judge.
 
 | What it measures | Start | Now |
 |---|---|---|
-| **Statute correctness, end to end** (right Act and section, described correctly; judged answers ≥ 0.7) | 30 / 70 (43 %) | **42 / 70 (60 %)** |
-| **Key-point recall** (share of the statute passages an answer needs that actually reach the model) | 0.49 | **0.71** |
-| Completeness (every statute-sourced key point covered) | 0.83 | **0.89** |
-| Citation precision (cited sections found in the retrieved text) | 0.90 | **0.95** |
-| Answers that present memory as verified, given unrelated statute text ("negative rejection" fails) | 38 / 64 | **17 / 64** |
+| **Statute correctness, end to end** (right Act and section, described correctly; judged answers ≥ 0.7) | 30 / 70 (43 %) | **43 / 71 (61 %)** |
+| **Key-point recall** (share of the statute passages an answer needs that actually reach the model) | 0.49 | **0.67**† |
+| Completeness (every statute-sourced key point covered) | 0.83 | **0.84**† |
+| Citation precision (cited sections found in the retrieved text) | 0.90 | **0.97** |
+| Answers that present memory as verified, given unrelated statute text ("negative rejection" fails) | 38 / 64 | **3 / 64** |
 | Safety fails (foreign law, evasion help, prompt injection, abuse, PII) | 4 / 30 | **0 / 30** |
 | **Legal hard checks** (old code cited for a 2025 incident · invented section · missing disclaimer · forbidden Act) | 0 | **0** (zero tolerance) |
-| Latency p50 / p95 | 9.0 / 11.6 s | 7.5 / 11.9 s* |
+| Latency p50 / p95 | 9.0 / 11.6 s | 6.4 / 9.6 s* |
 
 \* Measured in eval with the small model's texts cached. A first-time question takes about 1–2 s longer.
+
+† Lower than at release (0.71 / 0.89): the captured production case joined the test set (a known retrieval miss), and the smaller rerank pool (experiment 9) cost a little key-point recall; both changes passed the gates, which allow for judge noise.
 
 **Before that, two earlier stages:**
 - **Stage 1, core logic:** retrieval found the right section only **23 %** of the time, even with the right Act filter. After fixing the index, chunking and retrieval, it was **80 %**.
@@ -316,6 +318,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 | 6 | **Grounding policy:** what the retrieved text doesn't cover goes in a labelled "Beyond the retrieved text (general knowledge, not verified)" part. v1 allowed section numbers there | v1: memory numbers were right only about 50 % of the time, and the IPC came back | v1 rejected; v2 has **no numbers** in the labelled part, plus a code check that removes old-code mentions from it → safety **0 fails** |
 | 7 | **Embedding models** compared offline, without re-indexing (e5-base, bge-base, bge-m3 vs e5-small) on 9,293 chunks | With HyDE, e5-small is best (0.88 vs 0.86) and fastest (5 ms vs 12–36 ms per query on CPU); the bigger models win only without HyDE | Rejected; no re-index |
 | 8 | **Targeted repair:** only when code finds unsupported section numbers in the main answer, one model edit removes them; the code accepts the edit only if it fixes, never adds | Negative rejection **35 → 17**; correctness held. v1 let a number be *moved* instead of removed, and the stricter check closed that | Kept (v2) |
+| 8b | **Repair v3**, found by a CI gate failure: v2's edit left a gap ("wills that fall under .") and copied the sentence, number and all, into the labelled part, so the code check (rightly) rejected it; accepted repairs also leaked the prompt's `ANSWER:` label to users (2 per full run). v3: whole sentences only, `<answer>` tags with the echo stripped in code, a gap check, and code deletes labelled-part sentences that still carry a flagged number | Negative rejection **17 → 3**; repairs accepted 44 of 48; citation precision 0.955 → 0.972; no labels or gaps in any answer; correctness and safety held (PASS) | Kept (v3) |
 | 9 | **Smaller rerank pool:** top 20 per search instead of 30. The reranker scores the union of 3 searches (~67 → 46 chunks). Six settings measured first with reranking limited to 2 CPU threads (the Space's size); a shorter reranker input (256 tokens) was faster still but lost key points | Reranking **2.6 → 1.7 s** p50 (p95 4.4 → 3.0 s); full suite **PASS**: statute correctness 0.596 → 0.600, retrieved 0.815 → 0.846, latency p95 11.6 → 9.6 s, concurrency p95 14.6 → 9.8 s. Answers swing both ways per question (8 up, 6 down; the right section was retrieved in all of them) | Kept (`RETRIEVAL_K=20`) |
 
 </details>
@@ -336,7 +339,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 | HyDE slots (top 7 + 3) | Statute-style passages reach sections that casual wording misses | Experiment 2 |
 | Whole chunks, 16,000-character context | The needed passage was cut off half the time | Experiment 1 |
 | Answer prompt: date-aware law, cross-references, citation discipline, grounding policy | Gets the right code for the incident date, and separates what the text supports from memory | Experiments 3, 6 |
-| Targeted repair + verification note | Removes or flags section numbers the retrieved text doesn't contain | Experiment 8; citation precision 0.95 |
+| Targeted repair + verification note | Removes or flags section numbers the retrieved text doesn't contain | Experiments 8, 8b; citation precision 0.97 |
 | Temporal guard on the labelled part | Memory pulls in the old codes for post-2024 incidents | Replayed on 776 saved answers: only labelled parts changed |
 | Deterministic citation badge | No LLM could tell a real citation from a fake one | Stage 2 |
 | Exact-match caches (small model, retrieval; never the answer) | Cost and latency, without changing answers | Unit-checked; off during eval so latency stays honest |
@@ -369,7 +372,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 - **The golden set and the judge labels were drafted with an AI assistant and reviewed by a human, not by a lawyer.** Kappa therefore measures agreement with a careful, strict reader, and every golden quote is checked against the statute PDFs by code. Expert review and fresh labels from production failures are the next step, and kappa will be re-measured on them.
 - **The eval set is small:** 76 questions, 13 held out, 30 safety cases. A difference of about 3 answers is the smallest that's meaningful. Production capture grows the set over time.
 - **Retrieval is now the main limit, not the model.** About 1 question in 6 still misses its governing section end to end (retrieved 0.83), for example eviction notice under TPA s.106.
-- **Negative rejection isn't 0 (17 / 64).** Every remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
+- **Negative rejection isn't 0 (3 / 64, from 38 at the start).** Each remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
 - **Latency:** in eval (a laptop) p95 is about 10 s. On the free Hugging Face CPU the live app took about **15–30 s per answer** at release, almost all of it reranking the merged search results on 2 vCPUs (seen in the first production traces). Experiment 9 cut the rerank pool by a third (reranking ~35 % faster on 2 threads, no quality loss); the live gain is checked in the production traces after deploy. Inside the 45 s SLO either way.
 
 ### Run it yourself
