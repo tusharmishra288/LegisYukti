@@ -33,9 +33,11 @@ jobs:
           git remote add hf "https://$HF_USERNAME:$HF_TOKEN@huggingface.co/spaces/$HF_USERNAME/$SPACE_NAME"
           # Same as deploy.yml: a one-commit snapshot of $TARGET's tree without eval/.cache
           # (binary eval caches HF rejects; the app doesn't use them).
+          # Fetch $TARGET's LFS objects (the PDFs) so the push to HF can upload them. No
+          # `git lfs checkout`: it needs a HEAD commit, which an orphan branch doesn't have yet
+          # (it failed with "Could not checkout"); the commit stores the LFS pointers anyway.
           git lfs fetch origin "$TARGET"
           git checkout -q --orphan hf-snapshot "$TARGET"
-          git lfs checkout
           git rm -r -q --cached --ignore-unmatch eval/.cache
           git commit -q -m "Rollback to $TARGET"
           git push --force hf hf-snapshot:main
