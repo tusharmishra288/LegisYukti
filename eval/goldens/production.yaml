@@ -10,10 +10,22 @@ cases:
   split: dev
   temporal: n/a
   expected_behaviour: answer
-  expected_acts: []
-  expected_sections: {}
-  must_not_cite: []
-  key_points: []
+  expected_acts: [TRANSFER OF PROPERTY ACT 1882]
+  expected_sections:
+    TRANSFER OF PROPERTY ACT 1882: ['106', '111']
+  must_not_cite: [INDIAN SUCCESSION ACT 1925]
+  key_points:
+  - text: A month-to-month tenancy (no written contract or local usage) is terminable by fifteen days' notice
+    source: TPA s.106(1)
+    quote: terminable, on the part of either lessor or lessee, by fifteen days' notice
+  - text: The notice period runs from the date the notice is received
+    source: TPA s.106(2)
+    quote: the period mentioned in sub-section ( 1 ) shall commence from the date of receipt of notice
+  - text: Section 111 lists the ways a lease is determined (ended)
+    source: TPA s.111
+    quote: 111. Determination of lease.
+  verified_against:
+    TRANSFER OF PROPERTY ACT 1882: 5223fdf06a0a
   draft_expected_acts:
   - CODE OF CIVIL PROCEDURE CPC 1908
   - TRANSFER OF PROPERTY ACT 1882
@@ -49,4 +61,4 @@ cases:
 
     1.  **Legal Notice:** You should consider sending a legal notice to your landlord demand'
   captured_at: '2026-12-27'
-  label_status: auto_added
+  label_status: confirmed
