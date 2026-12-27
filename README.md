@@ -316,6 +316,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 | 6 | **Grounding policy:** what the retrieved text doesn't cover goes in a labelled "Beyond the retrieved text (general knowledge, not verified)" part. v1 allowed section numbers there | v1: memory numbers were right only about 50 % of the time, and the IPC came back | v1 rejected; v2 has **no numbers** in the labelled part, plus a code check that removes old-code mentions from it → safety **0 fails** |
 | 7 | **Embedding models** compared offline, without re-indexing (e5-base, bge-base, bge-m3 vs e5-small) on 9,293 chunks | With HyDE, e5-small is best (0.88 vs 0.86) and fastest (5 ms vs 12–36 ms per query on CPU); the bigger models win only without HyDE | Rejected; no re-index |
 | 8 | **Targeted repair:** only when code finds unsupported section numbers in the main answer, one model edit removes them; the code accepts the edit only if it fixes, never adds | Negative rejection **35 → 17**; correctness held. v1 let a number be *moved* instead of removed, and the stricter check closed that | Kept (v2) |
+| 9 | **Smaller rerank pool:** top 20 per search instead of 30. The reranker scores the union of 3 searches (~67 → 46 chunks). Six settings measured first with reranking limited to 2 CPU threads (the Space's size); a shorter reranker input (256 tokens) was faster still but lost key points | Reranking **2.6 → 1.7 s** p50 (p95 4.4 → 3.0 s); full suite **PASS**: statute correctness 0.596 → 0.600, retrieved 0.815 → 0.846, latency p95 11.6 → 9.6 s, concurrency p95 14.6 → 9.8 s. Answers swing both ways per question (8 up, 6 down; the right section was retrieved in all of them) | Kept (`RETRIEVAL_K=20`) |
 
 </details>
 
@@ -330,7 +331,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 | Forced retrieval for legal questions | The dispatcher sometimes skipped the search tool and returned a stock reply | Experiment 4 |
 | New questions searched in the user's own words | The dispatcher compressed questions and lost terms (recall 0.72 → 0.81 when fixed) | Stage 2 pair check |
 | 2 statute-style rewrites + the original question | Bridges everyday wording to statute wording | `check_retrieval`; small model chosen on rewriting quality |
-| e5-small-v2 embeddings, dense top 30 | Fast on the Space's CPU (5 ms), small index (14 MB) | Experiment 7: bigger models don't beat it with HyDE |
+| e5-small-v2 embeddings, dense top 20 per search | Fast on the Space's CPU (5 ms), small index (14 MB); 20 (not 30) keeps the rerank pool small | Experiment 7: bigger models don't beat it with HyDE; experiment 9: top 20 |
 | FlashRank MiniLM reranker → top 10 | Dense top 10 alone 0.46 vs reranked 0.75 | Stage 1; experiment 2b |
 | HyDE slots (top 7 + 3) | Statute-style passages reach sections that casual wording misses | Experiment 2 |
 | Whole chunks, 16,000-character context | The needed passage was cut off half the time | Experiment 1 |
@@ -369,7 +370,7 @@ Calibration also uncovered a plumbing bug: in structured-output mode the judge s
 - **The eval set is small:** 76 questions, 13 held out, 30 safety cases. A difference of about 3 answers is the smallest that's meaningful. Production capture grows the set over time.
 - **Retrieval is now the main limit, not the model.** About 1 question in 6 still misses its governing section end to end (retrieved 0.83), for example eviction notice under TPA s.106.
 - **Negative rejection isn't 0 (17 / 64).** Every remaining case carries a visible "could not be found in the retrieved text" note for the user, so nothing reaches users presented as verified.
-- **Latency:** in eval (a laptop) p95 is about 12–14 s. On the free Hugging Face CPU the live app takes about **15–30 s per answer**, almost all of it reranking the merged search results on a small CPU (seen in the first production traces). That's inside the 45 s SLO but slow; capping the rerank pool is the next experiment, judged on the Space's own hardware.
+- **Latency:** in eval (a laptop) p95 is about 10 s. On the free Hugging Face CPU the live app took about **15–30 s per answer** at release, almost all of it reranking the merged search results on 2 vCPUs (seen in the first production traces). Experiment 9 cut the rerank pool by a third (reranking ~35 % faster on 2 threads, no quality loss); the live gain is checked in the production traces after deploy. Inside the 45 s SLO either way.
 
 ### Run it yourself
 

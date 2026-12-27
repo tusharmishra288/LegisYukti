@@ -21,7 +21,7 @@ from loguru import logger
 import contextvars
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from .engine import get_retriever, get_law_names, hyde_candidates
+from .engine import get_retriever, get_law_names, hyde_candidates, RETRIEVAL_K
 from .telemetry import timed_node, span
 from langchain_core.tools import tool
 from langgraph.graph import END, StateGraph
@@ -260,7 +260,7 @@ def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]
     # reuses the references instead of re-running rewrites, HyDE, Qdrant and the reranker.
     from .cache import retrieval_cache
     cache_key = retrieval_cache.key(search_query, active_filter,
-                                    (MAX_REFERENCES, REFERENCE_CHARS, HYDE_SLOTS))
+                                    (MAX_REFERENCES, REFERENCE_CHARS, HYDE_SLOTS, RETRIEVAL_K))
     cached = retrieval_cache.get(cache_key)
     if cached is not None:
         logger.info("⚡ Retrieval cache hit.")
