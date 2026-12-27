@@ -30,6 +30,7 @@ from qdrant_client.http.models import Distance, VectorParams, SparseVectorParams
 from langchain_qdrant import QdrantVectorStore, RetrievalMode, FastEmbedSparse
 from langchain_classic.retrievers import MultiQueryRetriever, ContextualCompressionRetriever
 from langchain_community.document_compressors.flashrank_rerank import FlashrankRerank
+import os
 from .config import DEVICE, EMBED_MODEL_ID, CACHE_DIR, HF_TOKEN, QDRANT_URL, QDRANT_API_KEY, QDRANT_COLLECTION
 
 VECTOR_STORE = None  # Global vector store instance for caching
@@ -54,6 +55,9 @@ def load_embeddings():
         query_encode_kwargs={'normalize_embeddings': True, 'prompt': 'query: '},
         cache_folder=str(CACHE_DIR / "huggingface")
     )
+
+RETRIEVAL_K = int(os.getenv("RETRIEVAL_K", "20"))   # dense results per search, before reranking
+
 
 @lru_cache(maxsize=1)
 def get_reranker():
@@ -206,10 +210,12 @@ def get_retriever(llm_for_queries, law_name_filter=None, multi_query=True):
     # Multi-query expansion prompt for comprehensive legal search
     MULTI_QUERY_PROMPT = mqr_prompt()
 
-    # Dense top-30 (MMR with lambda_mult=1.0 is plain relevance order). langchain-qdrant's
-    # MMR searches the dense vector only, and MMR k=10 of 30 dropped expected sections
-    # before the reranker saw them; the reranker picks the final top 10 from all 30.
-    search_kwargs={"k": 30, "fetch_k": 30, 'lambda_mult': 1.0}
+    # Dense top-k per search (MMR with lambda_mult=1.0 is plain relevance order). langchain-qdrant's
+    # MMR searches the dense vector only, and MMR k=10 of 30 dropped expected sections before the
+    # reranker saw them, so the reranker picks the final top 10 from all k. k=20 (was 30): the
+    # reranker scores the union of 3 searches, and on the Space's 2 vCPUs that was most of the
+    # answer time; 20 cut reranking ~35% with no test question lost (eval/core/check_rerank).
+    search_kwargs={"k": RETRIEVAL_K, "fetch_k": RETRIEVAL_K, 'lambda_mult': 1.0}
 
     # Apply payload filtering if specific law requested
     if law_name_filter:

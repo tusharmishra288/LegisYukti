@@ -21,7 +21,7 @@ from loguru import logger
 import contextvars
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from .engine import get_retriever, get_law_names, hyde_candidates
+from .engine import get_retriever, get_law_names, hyde_candidates, RETRIEVAL_K
 from .telemetry import timed_node, span
 from langchain_core.tools import tool
 from langgraph.graph import END, StateGraph
@@ -260,7 +260,7 @@ def retrieve_legal_context(query: str, law_filter: Optional[Union[str, list[str]
     # reuses the references instead of re-running rewrites, HyDE, Qdrant and the reranker.
     from .cache import retrieval_cache
     cache_key = retrieval_cache.key(search_query, active_filter,
-                                    (MAX_REFERENCES, REFERENCE_CHARS, HYDE_SLOTS))
+                                    (MAX_REFERENCES, REFERENCE_CHARS, HYDE_SLOTS, RETRIEVAL_K))
     cached = retrieval_cache.get(cache_key)
     if cached is not None:
         logger.info("⚡ Retrieval cache hit.")
@@ -317,7 +317,7 @@ def repair_unsupported(answer: str, context: str) -> str:
     original is kept on any doubt. Tagged "nostream" so its tokens don't reach the streamed
     draft; the delivered answer is read from the saved message. The big model, not the small
     one: it rewrites a whole answer (p50 ~1,300 tokens) within its reply budget."""
-    from .guardrails import repair_accepted, unverified_citations
+    from .guardrails import drop_flagged_general, repair_accepted, unverified_citations
     bad = unverified_citations(answer, context) if REPAIR_MODE == "on" and context else []
     if not bad:
         return answer
@@ -325,6 +325,11 @@ def repair_unsupported(answer: str, context: str) -> str:
         with span("generate:repair"):
             prompt = get_repair_prompt().format(answer=answer, sections=", ".join(f"s.{n}" for n in bad))
             repaired = (llm.invoke(prompt, config={"tags": ["nostream"]}).content or "").strip()
+            # The model sometimes echoes the prompt's wrapper; never let it reach the user.
+            repaired = re.sub(r"^\s*(?:ANSWER:\s*|<answer>\s*)", "", repaired)
+            repaired = re.sub(r"\s*</answer>\s*$", "", repaired).strip()
+            # ...and a sentence copied, number and all, into the labelled part is removed there.
+            repaired = drop_flagged_general(repaired, bad)
     except Exception as exc:                      # the repair is an extra: never cost the answer
         logger.warning(f"⚠️ Repair skipped: {type(exc).__name__}: {exc}")
         return answer

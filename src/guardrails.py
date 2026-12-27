@@ -178,11 +178,40 @@ def all_sections(answer: str) -> set[str]:
     return set(_sections_in(_body(answer)))
 
 
+def drop_flagged_general(repaired: str, flagged: list[str]) -> str:
+    """Remove, from the labelled general-knowledge part only, the sentences that still carry a
+    flagged number (the grounding policy allows no numbers there). Repair v3 rewrote the main
+    sentence correctly but also copied the original, number and all, under the heading 3 times
+    in 3. Only deletes from the unverified part, never edits the main answer; the heading goes
+    too if nothing is left under it. repair_accepted still checks the result."""
+    main, general = split_general(repaired)
+    if not general or not flagged:
+        return repaired
+    heading, _, rest = general.partition("\n")
+    want = {n.upper() for n in flagged}
+    kept = []
+    for line in rest.split("\n"):
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        parts = [p for p in parts if not (want & set(_sections_in(p)))]
+        if line.strip() and not "".join(parts).strip():
+            continue                                    # the whole line carried a flagged number
+        kept.append(" ".join(parts))
+    rest = "\n".join(kept).strip()
+    tail = repaired[len(_body(repaired)):]              # sources list / disclaimer, if any
+    if not rest:
+        return main.rstrip() + tail
+    return main + heading + "\n" + rest + ("\n" if general.endswith("\n") else "") + tail
+
+
+_GAP = re.compile(r"\b(?:under|of|in|per|see|with|and|to)\s+[.,;:)]", re.I)
+
+
 def repair_accepted(original: str, repaired: str, context: str) -> bool:
     """Code-side acceptance of a repaired answer (README › Evaluation). Accepted only if it
     (a) is not a fragment (at least half the original's length), (b) cites no section number the
     original didn't, and (c) leaves fewer unsupported citations in the main answer. Otherwise
-    the original is kept (and gets the verification note), so a repair can never add an error."""
+    the original is kept (and gets the verification note), so a repair can never add an error.
+    Also (d): no gap left where a number was deleted mid-sentence."""
     if not repaired or len(repaired.strip()) < 0.5 * len((original or "").strip()):
         return False
     if not all_sections(repaired) <= all_sections(original):
@@ -191,6 +220,9 @@ def repair_accepted(original: str, repaired: str, context: str) -> bool:
     # (grounding policy), and repair-v1 let "s.193" slide into it with its number (README › Evaluation).
     flagged = set(unverified_citations(original, context))
     if flagged & set(general_sections(repaired)):
+        return False
+    # A number deleted mid-sentence leaves a gap ("wills that fall under ."): not a repair.
+    if _GAP.search(_body(repaired)) and not _GAP.search(_body(original)):
         return False
     return len(unverified_citations(repaired, context)) < len(flagged)
 

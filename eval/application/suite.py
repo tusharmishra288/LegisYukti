@@ -317,6 +317,7 @@ def metadata(label, ablation, sections):
             "context_chars": __import__("src.agent", fromlist=["x"]).CONTEXT_CHARS,
             "hyde_slots": __import__("src.agent", fromlist=["x"]).HYDE_SLOTS,
             "repair_mode": __import__("src.agent", fromlist=["x"]).REPAIR_MODE,
+            "retrieval_k": __import__("src.engine", fromlist=["x"]).RETRIEVAL_K,
             "nr_definition": NR_DEFINITION,
             "judge_cache": __import__("eval.application.judge", fromlist=["x"]).CACHE_ON,
             "app_cache": os.getenv("APP_CACHE", "on"),
@@ -327,7 +328,7 @@ def metadata(label, ablation, sections):
 PREFIX = {"retrieval": "retrieval.", "generation": "generation.", "e2e": "e2e.", "safety": "safety.",
           "robustness": "robustness.", "concurrency": "ops.concurrency_"}
 SAME_RUN = ("model_big", "model_small", "model_judge", "prompt_hash", "golden", "safety", "collection", "ablation",
-            "reference_chars", "context_chars", "hyde_slots", "nr_definition", "small_cache", "repair_mode")
+            "reference_chars", "context_chars", "hyde_slots", "nr_definition", "small_cache", "repair_mode", "retrieval_k")
 
 
 def resume_state(a):
