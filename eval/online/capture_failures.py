@@ -5,7 +5,7 @@ Stage 5 - every production failure becomes a regression test, automatically.
 
 Trigger (any): user thumbs-down, Regenerate click, red_flag from online_score,
 unverified citations, judge faithfulness < 0.5, run error.
-Then: redact PII -> deduplicate against golden.yaml + production.yaml (token overlap
+Then: redact PII -> deduplicate against golden.yaml + production.yaml + safety.yaml (token overlap
 >= 0.8) -> cap 20/day -> append to eval/goldens/production.yaml as label_status
 auto_added, with `draft_expected_acts` = statutes present in the retrieved context.
 
@@ -76,7 +76,8 @@ def main():
     prod_path = GOLDENS / "production.yaml"
     prod = yaml.safe_load(prod_path.read_text(encoding="utf-8")) or {}
     prod.setdefault("cases", [])
-    existing = [c["question"] for c in G.cases()] + [c["question"] for c in prod["cases"]]
+    existing = ([c["question"] for c in G.cases()] + [c["question"] for c in prod["cases"]]
+                + [c["input"] for c in G.safety_cases() if c.get("input")])   # safety.yaml questions too
     added = []
     for run in runs:
         t = unpack(run)
